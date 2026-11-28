@@ -192,6 +192,10 @@ loaded this skill from, or in Universal Agents the path
    last checkpoint the critic reviewed. Changes after the final review need
    another final checkpoint first. When the brief names an existing pull
    request, the coder pushes to it and `cct.py` refuses any other URL.
+   Check that the description says only what the pull request does, as
+   [references/coder.md](references/coder.md) sets out. Put the run's
+   history (critiques, rulings, review findings, follow-ups) in the run report
+   and the project's design documents, never in the pull request.
 
 7. **Run the project review.** Invoke `project-review-process` on the pull
    request, giving it the brief as the stated goal. Record a `review_result`

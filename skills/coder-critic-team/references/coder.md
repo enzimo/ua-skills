@@ -69,12 +69,22 @@ Push the work branch and open the pull request as a draft unless the brief says
 otherwise. When the brief names a pull request that already exists, push to
 that one without force, open no other, and leave its draft or ready state as
 it is; update its description, base and labels where the brief asks for that.
-Use the project's pull request template when it has one; otherwise include:
+Keep the description short: a crisp account of what this pull request does,
+and nothing else. Use the project's pull request template when it has one;
+otherwise write:
 
-- what changed and why, linked to the acceptance criteria;
-- how it was tested, with the commands;
-- decisions a reviewer should check: critiques you rejected, with your
-  rationale, and any lead rulings.
+- the problem or requested feature, in one or two sentences;
+- what the pull request does, as a few plain bullets about behavior, plus a
+  line or two on how the code is arranged when that helps a reviewer;
+- breaking changes and steps operators must take, when there are any;
+- how it was tested, in one or two lines: the kinds of tests and the commands.
+
+Leave out the run's history: critiques and their outcomes, lead rulings,
+review findings and how each was fixed, follow-ups, test counts per
+checkpoint, and file-by-file change lists. The run report and the project's
+design documents hold those. When the pull request changes in the fix round,
+rewrite the description to describe the result rather than adding a section
+for the round.
 
 Record a `pr` turn with the URL and number. In the fix round, change only what
 the requested findings need, then push and record a `pr` turn with
