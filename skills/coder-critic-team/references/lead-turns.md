@@ -57,6 +57,9 @@ request and a `fix_request` come after it.
   exists. The coder then pushes to it instead of opening one, and `cct.py`
   refuses a `pr` turn with another URL. Say in `constraints` what else to do
   with it, such as a new base or labels.
+- `[iff setting limits.max_checkpoints]` Size it to planned checkpoints plus
+  headroom for final review and a fix round (at least 6 for multi-file changes)
+  so routine iterations do not hit avoidable `budget` turns.
 - The run folder must be new and outside the checkout.
 - Create the work branch before `cct.py init`. It records as the run's start
   where the branch leaves `base`, or the base's remote-tracking branch when

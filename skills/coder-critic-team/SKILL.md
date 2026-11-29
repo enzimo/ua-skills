@@ -174,7 +174,7 @@ loaded this skill from, or in Universal Agents the path
    | --- | --- |
    | `blocker_dispute` | Read the critique, the coder's rationale and the critic's last word. Rule `accept`, `partial` or `reject` against the brief, with a rationale. |
    | `loop` (a critique raised again and again) | Rule on the root critique and say it is settled. |
-   | `stall` | Monitor active worker threads. If a thread is stuck for 20 minutes without progress, stop it, re-brief smaller if needed, and relaunch with its role file and turn brief (`worker_replaced`). |
+   | `stall` | Monitor active worker threads. If a thread is stuck for 20 minutes without progress, stop it, re-brief smaller if needed, and relaunch with its role file and turn brief (`worker_replaced`). `[iff stalled during a test run]` Instruct the replacement coder in `actions` to bound test commands with a timeout and isolate any hanging test. |
    | `tests_failing` or `no_progress` | Ask the coder what blocks it. Unblock the environment, or rule on the design question behind it. |
    | `criteria_regressed` or `layer1_failed` | A previously passing acceptance criterion regressed (`passed -> failed`) or a deterministic Layer-1 check failed. Prioritize fixing the regression before new work; prose cannot override a failing Layer-1 check. |
    | `checkout_changed` (printed after a critic turn) | The tree was clean at the checkpoint, so the change is the critic's. Restore it and remind the critic that it reads only. |
@@ -192,6 +192,11 @@ loaded this skill from, or in Universal Agents the path
    last checkpoint the critic reviewed. Changes after the final review need
    another final checkpoint first. When the brief names an existing pull
    request, the coder pushes to it and `cct.py` refuses any other URL.
+
+   `[iff the base branch moved since run start]` Check that the pull request
+   has no merge conflicts against the base branch before running
+   `project-review-process`; if conflicted, have the coder sync and record a
+   reviewed checkpoint first.
 
 7. **Run the project review.** Invoke `project-review-process` on the pull
    request, giving it the brief as the stated goal. Record a `review_result`
