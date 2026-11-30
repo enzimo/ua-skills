@@ -54,6 +54,12 @@ Keep the Knowledge tour aligned with editable **Home** articles and the
 paginated **All pages** directory. Keep **All pages → Archived pages → Restore** current.
 Describe archive proposals as preserving the current page's text and details,
 with no **Edit, then publish** action.
+Keep the files step aligned with how Universal Agents keeps uploads with a
+chat: usable later in that chat only, while the team still stores them,
+including files sent while a request runs and with an answer to the
+assistant's question; files from before the update, or no longer stored, are
+sent again. Retention days are the usual limit, not a promise that a file is
+still stored. Never suggest reaching files sent in another chat.
 The catalog includes `single-page-site` for generated articles, comparisons,
 procedural how-tos, and browser-local interactive apps. Keep it aligned with
 how Universal Agents serves pages: from `sites/` of the person's folder, only
@@ -116,10 +122,31 @@ numbered escalations and the lead's planned request budget keep. Keep
 newer of the base and its remote-tracking branch, or an existing pull
 request's head on the remote. Keep `cct.py tidy` for runs whose pull request is merged: it removes
 only the files the ledger names and keeps the report, and with `--worktree`
-only a clean linked worktree and a branch git deletes without force.
+only a clean linked worktree and a branch git deletes without force. Keep its
+model fallbacks (coder: Gemini 4 Neon `high` -> Claude Opus 5.5 `high` -> ask;
+critic: Claude Fable 5.2 `high` -> Claude Opus 5.5 `high` -> ask; orchestrator:
+Claude Opus 5.5 `high` -> Gemini 4 Neon `high` -> ask), 20-minute
+stuck-thread monitoring and relaunch guidance, Turn-0 Layer-1/Layer-2 criteria
+paired-regret tracking (`criteria_checks`, `criteria_regressed`,
+`layer1_failed`), and GUARD interactive 10-run fine-tuning guidance
+(`references/evolution.md`) consistent across `SKILL.md`,
+`references/runtimes.md`, `references/lead-turns.md`, `references/protocol.md`,
+and `scripts/cct.py`.
 The catalog's `markitdown` skill complements the Universal Agents bundled local
 AnyDoc skill by owning broader formats, URLs, plugins, and OCR-related
 workflows; do not blur that converter boundary with a silent fallback.
+The catalog's `headless` skill adapts the MIT-licensed `kunchenguid/headless`
+baseline for headless Mac, Linux, and Windows setup: keep every credential
+(admin passwords, SSH private keys, passphrases, Tailscale auth keys, and CLI
+tokens) in a credential store, keep Tailscale strongly recommended and on by
+default (`--no-tailscale` to opt out), keep config filenames UA-safe
+(`headless.conf` rather than `headless.env` so `sensitive_paths.py` does not
+reject them), align Universal Agents guidance with the UA credential store and
+real broker/SSH boundaries (`execution_control.ssh`, `cli:<name>` installed CLIs
+with 120s timeout, or guided handoff), and align T3 Code guidance with full T3
+fleet integration (`t3`, `claude`, `codex`, `agy`, background service, Tailscale
+Serve / T3 Connect, and bidirectional environment linking without printing
+pairing codes).
 
 Keep skill security checks in Universal Agents' built-in reviewed installation
 workflow, documented by `runtime-operations-workflows`, rather than a parallel
