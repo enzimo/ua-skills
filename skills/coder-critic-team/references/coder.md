@@ -70,14 +70,21 @@ never bundled with `checkpoint`. `[iff remote base moved since run start]`
 Check mergeability first; resolve conflicts in a reviewed checkpoint. Open a
 draft pull request unless told otherwise. `[iff brief.pull_request is set]`
 Push without force, open no other, keep its state, and update description,
-base or labels if asked. Use the repo's template or include:
+base or labels if asked. Keep the description short: what this pull request
+does, and nothing else. Use the repo's template or write:
 
-- what changed and why, linked to the acceptance criteria;
-- how it was tested, with the commands;
-- rejected critiques with rationale, and any lead rulings.
+- the problem or requested feature (1-2 sentences);
+- what it does (a few behavior bullets, plus code layout when helpful);
+- breaking changes and operator steps, when any;
+- how it was tested (1-2 lines: test kinds and commands).
+
+Leave out the run's history: critiques and outcomes, lead rulings, review
+findings and fixes, follow-ups, per-checkpoint test counts, and file-by-file
+change lists; the run report and design docs hold those.
 
 Record `pr` with URL and number. `[iff pushing a fix round or post-PR update]`
-Change only what the named findings need, update the PR body if behavior,
+Change only what the named findings need, rewrite the PR description to
+describe the result rather than adding a section for the round when behavior,
 scope or test commands changed, push, and record `pr` with `"update": true`.
 
 ## Stay in your lane

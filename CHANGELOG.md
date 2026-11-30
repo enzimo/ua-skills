@@ -7,6 +7,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `coder-critic-team`: pull request descriptions stay short. They say what
+  the pull request does (the problem, the behavior, breaking changes and
+  operator steps, how it was tested) and leave the run's critiques, rulings,
+  review findings and follow-ups to the run report and design documents. A
+  fix round rewrites the description instead of adding a section.
 - `long-horizon-plan-execution`: the Universal Agents runtime mapping lists
   `wait` / `long_wait` for a bounded pause inside the current task, next to
   schedules and heartbeat items for work that continues in a later session, and
