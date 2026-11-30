@@ -5,7 +5,34 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `long-horizon-plan-execution`: the Universal Agents runtime mapping lists
+  `wait` / `long_wait` for a bounded pause inside the current task, next to
+  schedules and heartbeat items for work that continues in a later session, and
+  says a short `wait` for an outside process inside a work session is fine when
+  it ends well before the checkpoint reserve. The mapping says the wait budget
+  is per task (a delegated subtask has its own), that a paused wait survives a
+  restart and that a wait outlasting its worker's shutdown fails the task
+  (Universal Agents pull requests 198 and 207).
+- `long-horizon-plan-execution`: the Universal Agents runtime mapping says a
+  work-session step that pauses for a person's decision at its boundary keeps
+  its pause and ends the session with the runtime's degraded checkpoint
+  (Universal Agents pull request 158).
+
 ### Added
+
+- `headless` sets up, hardens, verifies, and updates headless macOS (Apple
+  silicon), Linux (NixOS, Debian, Ubuntu, Fedora), and Windows (11 or Server
+  2025) machines over SSH, adapted from the MIT-licensed `kunchenguid/headless`
+  baseline. Every credential (admin passwords, SSH private keys, passphrases,
+  Tailscale auth keys, and CLI tokens) stays in a credential store, Tailscale
+  is strongly recommended and enabled by default (`--no-tailscale` to opt out),
+  and config files use UA-safe `headless.conf` naming. Includes dedicated
+  workflows for Universal Agents (UA credential store and verified broker/SSH
+  boundaries) and T3 Code (full T3 fleet integration with `t3`, `claude`,
+  `codex`, `agy`, background service, Tailscale Serve / T3 Connect, and
+  bidirectional environment linking).
 
 - `coder-critic-team` runs a code change with a lead, a coder and a critic. The
   coder plans first and the critic reviews the plan across nine lenses; the
@@ -45,6 +72,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   broker's pages inside the chat (with **Open in its own tab** and **Decline**),
   while other chats still get a link; Google's own sign-in still opens in a new
   tab.
+
+- `user-onboarding-guide` describes Web Chat's thread list as Universal Agents
+  0.10 shows it: sections (Needs you, Pinned, Recent, Snoozed, Dismissed), a
+  menu on right-click or press and hold to pin, snooze, dismiss, rename or
+  delete a thread, and a hover preview of its last messages. It keeps the
+  pencil and archive buttons for instances before 0.10.
+
+- `user-onboarding-guide`'s files step says that files stay usable later in
+  the same chat while the team still stores them (**Settings → Team → File
+  Retention** sets the days), including files sent while a request runs and
+  with an answer to the assistant's question. Files from another chat, from
+  before the update that keeps files with a chat, or no longer stored are sent
+  again.
+
 - `user-onboarding-guide` handles the refusals Universal Agents 0.10 gives a
   request whose memory fact someone else changed while it ran: after
   `change_conflict` or `needs_person_decision` it does not save the tour

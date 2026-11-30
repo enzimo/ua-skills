@@ -34,10 +34,26 @@ For each critique:
 - Review the plan for design, not wording: the units, their boundaries, the
   failure paths and the tests.
 - At a checkpoint, review the new commits and how they fit the whole change.
-- When a checkpoint names review findings it fixes, check each fix against
+- `[iff prior review had accepted or partial critiques]` Verify every accepted
+  ID is implemented in the diff and tests; flag skipped ones `blocking`.
+- `[iff the diff edits state writes, persistence, hooks or shared registries]`
+  Trace sibling write/cleanup paths and sibling hooks sharing that state or
+  lifecycle for orphaned records, ordering bugs or clobbered state.
+- `[iff the diff relies on a sandbox, permission gate or network boundary]`
+  Verify actual OS/runtime enforcement (e.g. UDP, symlinks, credential
+  isolation) rather than trusting a flag or parameter name.
+- `[iff the diff buffers, caches or holds payloads per message or request]`
+  Check memory bounds and release paths under large or concurrent load.
+- `[iff the diff rewrites or tightens prompts, policy rules or skill docs]`
+  Diff removed vs. kept lines so no active conditional clause is dropped.
+- `[iff a checkpoint names review findings it fixes]` Check each fix against
   the finding's scenario, and say so when a fix covers only part of it.
 - In the final review, read the whole change as it will ship, against every
-  acceptance criterion.
+  acceptance criterion. Record binary `criteria_checks` (`passed` + `evidence`)
+  for each checked criterion; a failing Layer-1 deterministic check or test
+  never passes on prose alone. `[iff code, strings or tests changed after an
+  earlier pass]` Confirm reported tests ran on final SHA with no failures
+  omitted.
 - An empty review is a valid review when nothing needs to change.
 
 Flag important discoveries and user decisions to the lead promptly, even when

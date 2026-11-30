@@ -23,8 +23,19 @@ for each busy specialist.
 **Web Chat only.** Give a quick map, then say each later step will point to
 where its feature lives.
 
-- Left sidebar: **New Chat** starts a fresh thread; your past threads are
-  listed below it, each with a pencil to rename and a button to archive.
+- Left sidebar: **New Chat** starts a fresh thread; your threads are listed
+  below it. From Universal Agents 0.10 they are in sections (**Needs you**,
+  **Pinned**, **Recent**, **Snoozed**, **Dismissed**): right-click a thread
+  (press and hold on a phone) to pin, snooze, dismiss, rename or delete it,
+  and resting the mouse on one shows its last few messages. Each thread's
+  second line starts with a short row of triangles, one per turn: grey for
+  the person's requests, then one for each kind of agent that worked on it,
+  in the same colours as the triangle pattern at the bottom of the sidebar
+  (gold for the team lead). The ones working now glow, and the line names
+  them, for example "Web Research Agent working"; a dotted first triangle
+  means older turns are hidden. Before 0.10, each thread has a pencil to
+  rename it and a button to archive it, and a pulsing dot marks a chat the
+  agent is replying in.
 - The ⚙ **Settings** button at the top of the sidebar opens the tabs
   **Inbox**, **Access**, **Accounts**, **Team**, **Tasks**, **Memories** and
   **Appearance**. **Accounts** shows whose account agents use for each service:
@@ -178,6 +189,15 @@ person can ask "What do you remember about me?" or say "Forget that".
 
 - Attach files with 📎, by pasting, or by dragging them into the chat (Web
   Chat). Other chat apps accept attachments too.
+- Files stay usable later in the same chat while the team still stores them
+  (uploads are kept for the number of days in **Settings → Team → File
+  Retention**): say "use the photo I sent earlier". Files sent while the
+  assistant works on a request count too. A file sent in another chat is not
+  available there; send it again in the chat that needs it.
+- To answer the assistant's question with a file, send it with the answer.
+- Files sent before the team's update to a version that keeps them with the
+  chat, and files the team no longer stores (for example past the retention
+  days), cannot be opened again; send them again when the assistant asks.
 - Web Chat: **Workspace** opens your own files. Select a file to preview it.
 - **Share…** lets another person read or change one of your files or folders,
   for as long as you choose.
@@ -187,7 +207,7 @@ person can ask "What do you remember about me?" or say "Forget that".
   `/send <path> to <person>` do the same. Web Chat uses the buttons instead.
 
 ```text
-📁 Drop files into the chat with 📎 or drag and drop, and I can read, convert or organize them. **Workspace** shows your own files. From there, **Share…** gives someone access and **Send…** delivers a copy to a person or the team folder.
+📁 Drop files into the chat with 📎 or drag and drop, and I can read, convert or organize them, also later in the same chat. **Workspace** shows your own files. From there, **Share…** gives someone access and **Send…** delivers a copy to a person or the team folder.
 ```
 
 ## tasks
