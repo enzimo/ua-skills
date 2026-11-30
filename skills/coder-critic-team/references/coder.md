@@ -36,8 +36,7 @@ already has. Write no code until the plan review is settled.
 Accept a critique when it is right, even if it costs rework. Reject it when it
 is wrong, out of scope or not worth its cost, and give a rationale the critic
 and a human reviewer can check: name the evidence, the brief's rule, or the
-trade-off. A partial acceptance says which part you take. Do not accept a
-critique to end a discussion and then not apply it.
+trade-off. A partial acceptance says which part you take.
 
 You have the final say, with one exception: a blocking critique the critic
 maintains or amends after your rejection goes to the lead, whose ruling you
@@ -48,47 +47,45 @@ apply.
 - Commit at each checkpoint, new files included; the critic reviews commits,
   not the working tree. Ignore generated files rather than leaving them
   untracked.
-- Run the tests that cover the checkpoint and report the real counts.
-- `[iff the brief lists acceptance criteria]` Include `criteria_checks` on
-  checkpoints (especially the final checkpoint and fix rounds) with real
-  pass/fail evidence. Fix any criterion listed under **Regressed** in the turn
-  brief before adding new work, and never break **Mastered** criteria.
-- Record deviations from the plan as they happen, with the reason.
-- Keep each checkpoint reviewable: roughly 50 to 250 changed lines.
-- After a review, apply what you accepted before or within the next checkpoint.
-- When the run fixes the findings of an earlier review, list in `addresses`
-  the findings each checkpoint fixes.
-- Mark the last checkpoint before the pull request `"final": true`, after the
-  full test suite and linters pass. If you change code after the final review,
-  record another checkpoint: the pull request must be exactly what the critic
-  last reviewed.
+- Wait for tests to finish before posting; report exact pass/fail counts for
+  HEAD, including isolated or pre-existing failures.
+- `[iff running full suites or slow integration/network tests]` Bound commands
+  with a timeout; stop and isolate hanging tests, and report the blocker.
+- `[iff the brief lists acceptance criteria]` Report real `criteria_checks` on
+  final/fix checkpoints; fix **Regressed** first, keep **Mastered** passing.
+- Keep checkpoints ~50-250 changed lines and note plan deviations.
+- `[iff you accepted or partly accepted critiques]` Apply every accepted item
+  before the next checkpoint and map each ID to its change in `notes`.
+- `[iff editing prompts, policy rules or skill docs]` Diff removed clauses
+  against kept ones so no active requirement is silently dropped.
+- `[iff fixing earlier review findings]` List fixed IDs in `addresses`.
+- Mark the last checkpoint `"final": true` once full tests and linters pass.
+  `[iff anything changes after the final review]` Re-run affected tests and
+  linters on the final SHA and record another checkpoint before pushing.
 
 ## Open the pull request
 
-Push the work branch and open the pull request as a draft unless the brief says
-otherwise. When the brief names a pull request that already exists, push to
-that one without force, open no other, and leave its draft or ready state as
-it is; update its description, base and labels where the brief asks for that.
-Keep the description short: a crisp account of what this pull request does,
-and nothing else. Use the project's pull request template when it has one;
-otherwise write:
+Push only after the critic reviews the final checkpoint; record `pr` alone,
+never bundled with `checkpoint`. `[iff remote base moved since run start]`
+Check mergeability first; resolve conflicts in a reviewed checkpoint. Open a
+draft pull request unless told otherwise. `[iff brief.pull_request is set]`
+Push without force, open no other, keep its state, and update description,
+base or labels if asked. Keep the description short: what this pull request
+does, and nothing else. Use the repo's template or write:
 
-- the problem or requested feature, in one or two sentences;
-- what the pull request does, as a few plain bullets about behavior, plus a
-  line or two on how the code is arranged when that helps a reviewer;
-- breaking changes and steps operators must take, when there are any;
-- how it was tested, in one or two lines: the kinds of tests and the commands.
+- the problem or requested feature (1-2 sentences);
+- what it does (a few behavior bullets, plus code layout when helpful);
+- breaking changes and operator steps, when any;
+- how it was tested (1-2 lines: test kinds and commands).
 
-Leave out the run's history: critiques and their outcomes, lead rulings,
-review findings and how each was fixed, follow-ups, test counts per
-checkpoint, and file-by-file change lists. The run report and the project's
-design documents hold those. When the pull request changes in the fix round,
-rewrite the description to describe the result rather than adding a section
-for the round.
+Leave out the run's history: critiques and outcomes, lead rulings, review
+findings and fixes, follow-ups, per-checkpoint test counts, and file-by-file
+change lists; the run report and design docs hold those.
 
-Record a `pr` turn with the URL and number. In the fix round, change only what
-the requested findings need, then push and record a `pr` turn with
-`"update": true`.
+Record `pr` with URL and number. `[iff pushing a fix round or post-PR update]`
+Change only what the named findings need, rewrite the PR description to
+describe the result rather than adding a section for the round when behavior,
+scope or test commands changed, push, and record `pr` with `"update": true`.
 
 ## Stay in your lane
 

@@ -23,8 +23,19 @@ for each busy specialist.
 **Web Chat only.** Give a quick map, then say each later step will point to
 where its feature lives.
 
-- Left sidebar: **New Chat** starts a fresh thread; your past threads are
-  listed below it, each with a pencil to rename and a button to archive.
+- Left sidebar: **New Chat** starts a fresh thread; your threads are listed
+  below it. From Universal Agents 0.10 they are in sections (**Needs you**,
+  **Pinned**, **Recent**, **Snoozed**, **Dismissed**): right-click a thread
+  (press and hold on a phone) to pin, snooze, dismiss, rename or delete it,
+  and resting the mouse on one shows its last few messages. Each thread's
+  second line starts with a short row of triangles, one per turn: grey for
+  the person's requests, then one for each kind of agent that worked on it,
+  in the same colours as the triangle pattern at the bottom of the sidebar
+  (gold for the team lead). The ones working now glow, and the line names
+  them, for example "Web Research Agent working"; a dotted first triangle
+  means older turns are hidden. Before 0.10, each thread has a pencil to
+  rename it and a button to archive it, and a pulsing dot marks a chat the
+  agent is replying in.
 - The ⚙ **Settings** button at the top of the sidebar opens the tabs
   **Inbox**, **Access**, **Accounts**, **Team**, **Tasks**, **Memories** and
   **Appearance**. **Accounts** shows whose account agents use for each service:
@@ -74,7 +85,7 @@ page with a countdown; the assistant never sees the secret.
 In Telegram and Discord, `/link` also offers a menu of tools.
 
 ```text
-🔐 I will never ask you to paste a password or token into chat. To connect a service, use `/link cli:github`, `/link cli:google` or `/link cli:x`. Each opens a secure page with a short countdown, and your secret goes straight into protected storage. `/auth` shows what you're signed in to.
+🔐 I will never ask you to paste a password or token into chat. To connect a service, use `/link cli:github`, `/link cli:google` or `/link cli:x`. Each opens a secure page with a short countdown (in Web Chat it appears right here in the chat), and your secret goes straight into protected storage. `/auth` shows what you're signed in to.
 ```
 
 ## inbox
