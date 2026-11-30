@@ -68,6 +68,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `gog` and `user-onboarding-guide` say that Web Chat now shows the secure
+  broker's pages inside the chat (with **Open in its own tab** and **Decline**),
+  while other chats still get a link; Google's own sign-in still opens in a new
+  tab.
+
 - `user-onboarding-guide` describes Web Chat's thread list as Universal Agents
   0.10 shows it: sections (Needs you, Pinned, Recent, Snoozed, Dismissed), a
   menu on right-click or press and hold to pin, snooze, dismiss, rename or
