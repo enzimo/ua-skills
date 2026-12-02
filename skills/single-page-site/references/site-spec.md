@@ -16,8 +16,6 @@ All kinds may use these common fields:
   "title": "Page title",
   "summary": "Short description.",
   "conversation_id": "conversation_id_optional_focused_thread",
-  "session_key": "optional_current_gateway_session_key",
-  "thread_id": "optional_original_channel_thread_or_topic_id",
   "mirror_to_origin": true,
   "sections": [
     {
@@ -155,7 +153,7 @@ progress controls without meaningful state to track.
 The renderer escapes HTML. Use plain text values; do not include raw HTML,
 scripts, CSS, color palettes, alternate layout instructions, or Markdown tables.
 
-If `create_focused_conversation` was used first, copy its returned `conversation_id` into this spec. Keep the current gateway `session_key` when available so the website host can attach the new focused thread to the same user session. Include the original channel `thread_id` when available; the published URL uses that value first, then falls back to `conversation_id`, so operators can visually track which chat thread produced the page.
+If `create_focused_conversation` was used first, copy its returned `conversation_id` into this spec. Include `conversation_id` when available so the published URL tracks which conversation produced the page and the embedded chat continues that thread.
 
 `mirror_to_origin` defaults to true in generated pages. The browser shows a
 checkbox that sends `mirror_to_origin` with chat requests; when checked and the
