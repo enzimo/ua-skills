@@ -77,8 +77,11 @@ administrator as one Inbox card to approve:
   the best way (a command-line tool, a web API or an MCP server) and puts
   everything needed on one card.
 
-In Web Chat, **Settings → Team** lists the agents, their types and connected
-MCP servers.
+In Web Chat, **Settings → Team** lists the agents, their types, connected
+MCP servers, and **File Retention** (how long uploads, scratch files, saved
+tool outputs, quiet scheduled runs, audit history, activity events, schedule
+receipts, and execution records are kept, plus the per-person and team storage
+notice steps).
 
 ## admin_access
 
@@ -103,8 +106,9 @@ MCP servers.
 
 **Web Chat only** (otherwise give the link). **Status** below the Settings
 tabs opens a page of **Problems**, **Warnings** and **Notes** about the
-running team, such as a model key that stopped working or a stuck schedule.
-"Nothing needs attention" means all is well. Suggest checking it when
+running team, such as a model key that stopped working, a stuck schedule,
+overdue retention cleanups, high-revision knowledge pages, or storage growth
+warnings. "Nothing needs attention" means all is well. Suggest checking it when
 something seems off.
 
 Treat a model-key credential-store error as a broker or Sealbox problem.
