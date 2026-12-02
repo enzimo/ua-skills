@@ -7,6 +7,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `gog`: documented the broker's folder-access check before staging input files
+  or writing output files (Universal Agents pull request 234).
+- `user-onboarding-guide`: updated the administrator steps to mention
+  **Settings → Team → File Retention** (file/database retention periods and
+  per-person/team storage warning steps) and Status page storage growth,
+  overdue-retention, and high-revision knowledge page items (Universal Agents
+  pull requests 249 and 250).
 - `coder-critic-team`: pull request descriptions stay short. They say what
   the pull request does (the problem, the behavior, breaking changes and
   operator steps, how it was tested) and leave the run's critiques, rulings,

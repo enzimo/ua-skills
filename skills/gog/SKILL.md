@@ -114,10 +114,12 @@ Local files are limited to the task's folders: the person's own folder (where
 relative paths start) and the shared `team/` and `agents/` folders. This covers
 `drive upload <file>`, `gmail import <file>`, `--attach`, `--body-file`,
 `--content-file`, `--raw-file`, `--file`, `--out`, `--out-dir`, and `@file`
-JSON values. The broker copies
-input files through a private folder and copies outputs back to the path you
-gave (listed in `local_files_written`), so links to other places are refused.
-An output folder must already exist.
+JSON values. Before staging input files or writing output files, the broker
+checks both the agent's and the person's folder access (read for inputs, write
+for outputs); if access is refused, call `request_access` for that folder
+instead of retrying. The broker copies input files through a private folder and
+copies outputs back to the path you gave (listed in `local_files_written`), so
+links to other places are refused. An output folder must already exist.
 
 For `gog.exec`, construct params exactly as
 `{"argv": ["gmail", "messages", "search", "in:inbox newer_than:1d", "--max",
