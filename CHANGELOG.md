@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `long-horizon-plan-execution`: a task waiting for an access decision or a
+  tool setup now resumes on a fresh turn with a note stating the decision or
+  per-tool setup result; a second `request_access` call submits a new request
+  instead of returning the saved decision (Universal Agents pull request 252).
 - `gog`: documented the broker's folder-access check before staging input files
   or writing output files (Universal Agents pull request 234).
 - `user-onboarding-guide`: updated the administrator steps to mention
