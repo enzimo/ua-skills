@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `user-onboarding-guide`: resuming reads the saved progress fact with
+  `memory(action="list")` or `read_memory_facts`, because the memory section in
+  the prompt now shows one short line per fact without tags or metadata
+  (Universal Agents pull request 255).
 - `long-horizon-plan-execution`: a task waiting for an access decision or a
   tool setup now resumes on a fresh turn with a note stating the decision or
   per-tool setup result; a second `request_access` call submits a new request
