@@ -195,7 +195,12 @@ otherwise ends the tour:
    `{"kind":"onboarding_guide_progress","completed_section":"step_id","resume_section":"next_step_id"}`
 6. Tell the user briefly that the guide is stopped and can resume later.
 
-When resuming, inspect `usermem` first and continue from `resume_section`. If
+When resuming, find the progress fact in `usermem` and continue from
+`resume_section`. The memory section in your prompt shows each fact as one
+short line, without its tags or metadata, and may show a summary in place of a
+long fact. Read the saved progress with `memory(action="list", bank="usermem")`,
+or with `read_memory_facts(bank="usermem", memory_ids=[...])` when you know the
+fact's id, rather than from the prompt line. If
 the saved id is not a step or topic id in this guide, the tour has changed
 since it was saved: say so and offer to start from the beginning. If memory
 tools are unavailable, continue from the most likely next step based on the
