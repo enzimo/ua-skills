@@ -48,6 +48,16 @@ request and a `fix_request` come after it.
   (`"deterministic"` / `"L1"` for runnable tests or commands, or `"semantic"` /
   `"L2"` for code/trace inspection) and `"check"` (the deterministic command)
   so `cct.py` tracks Layer-1 failures and paired regret across checkpoints.
+- `[iff an acceptance criterion is decided by measurements, such as live model
+  runs, token counts or timings]` Say in the criterion which real measurement
+  decides it and how many repeat runs it needs. Cheap stand-ins, such as prompt
+  sizes, recall tests or other checks without model calls, only choose which
+  variants to measure for real; they never decide a criterion alone, because a
+  stand-in nobody checks against real runs can steer the work the wrong way.
+  Rerun the baseline first to see how much its results vary from run to run,
+  and treat a difference within that spread as no difference. In the
+  criterion's `acceptance` evidence, note where a stand-in and the real result
+  disagreed, for example smaller model calls but more calls per task.
 - Record the model and effort each worker actually runs with, not the
   requested ones. Leave out `effort` when the runtime does not apply one.
 - `extra_lenses` may add `data_integrity`, `compatibility` and `operability`.

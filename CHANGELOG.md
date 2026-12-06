@@ -7,6 +7,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `coder-critic-team`: an acceptance criterion decided by measurements names
+  the real measurement and its repeat runs. Cheap stand-ins such as prompt
+  sizes only choose which variants to measure. The baseline is rerun first to
+  see how much it varies, and the evidence notes where stand-ins and real
+  results disagreed.
 - `user-onboarding-guide`: resuming reads the saved progress fact with
   `memory(action="list")` or `read_memory_facts`, because the memory section in
   the prompt now shows one short line per fact without tags or metadata
