@@ -179,6 +179,7 @@ loaded this skill from, or in Universal Agents the path
    | `criteria_regressed` or `layer1_failed` | A previously passing acceptance criterion regressed (`passed -> failed`) or a deterministic Layer-1 check failed. Prioritize fixing the regression before new work; prose cannot override a failing Layer-1 check. |
    | `checkout_changed` (printed after a critic turn) | The tree was clean at the checkpoint, so the change is the critic's. Restore it and remind the critic that it reads only. |
    | `budget` | Raise the limit with a `limits` turn, narrow the scope within the brief, or stop and close as `needs_attention`. |
+   | `[iff the base branch moves while a worker turn is in flight]` | Wait for the in-flight turn to post, then record an `intervention` (`actions` naming the base merge) so it enters the coder's next turn brief, and expect a reviewed merge checkpoint before `pr`. |
    | Plan or code drifting from the intent | Restate the brief and rule (`scope_drift`). |
    | A question the brief cannot answer and that changes the design | Ask the person, then record the answer (`clarification`). |
    | An important discovery or decision, even when the pair agrees | Explain the issue and impact to the user promptly; offer choices where applicable and follow the user-decision guidance above. |
@@ -212,6 +213,12 @@ loaded this skill from, or in Universal Agents the path
    or probe that reproduces the finding. Record `fixed` with evidence, or
    `open` with a note saying what is left. A new review of the pull request
    is then optional; record it as a second `review_result` when you run one.
+
+   `[iff the run only merges a base into an already-reviewed pull request]`
+   Run a scoped `project-review-process` review on the merge, conflict
+   resolutions, and any caller or test adaptations, and record it as a real
+   `review_result` (not `"ran": false`), so merge defects are caught and a
+   clean merge can close `ready_to_merge`.
 
 8. **Fix findings once.** For open blocking findings, and any other open
    finding worth fixing in the same round:

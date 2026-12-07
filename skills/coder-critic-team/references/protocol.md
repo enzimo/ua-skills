@@ -219,7 +219,9 @@ Commit first, including new files: `cct.py` refuses a checkpoint while tracked
 files have uncommitted changes or untracked files are neither committed nor
 ignored. It records the commits since the last checkpoint and writes their
 diff for the critic. Report the test counts from the actual run, or
-`"tests": {"not_run": "<why>"}`.
+`"tests": {"not_run": "<why>"}`. `deviations` is for plan adjustments only,
+never for undoing an accepted critique or a lead ruling (those are final; raise
+any conflict to the lead).
 
 ### Coder: `pr`
 
