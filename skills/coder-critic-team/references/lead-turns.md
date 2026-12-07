@@ -68,8 +68,9 @@ request and a `fix_request` come after it.
   refuses a `pr` turn with another URL. Say in `constraints` what else to do
   with it, such as a new base or labels.
 - `[iff setting limits.max_checkpoints]` Size it to planned checkpoints plus
-  headroom for final review and a fix round (at least 6 for multi-file changes)
-  so routine iterations do not hit avoidable `budget` turns.
+  headroom for final review, each expected base merge, and each fix round
+  (at least 6 for multi-file changes) so routine iterations do not hit
+  avoidable `budget` turns.
 - The run folder must be new and outside the checkout.
 - Create the work branch before `cct.py init`. It records as the run's start
   where the branch leaves `base`, or the base's remote-tracking branch when
@@ -151,6 +152,12 @@ confidence from the review report.
 `goal_unclear`. Set `matches_item` when the critic raised the same problem
 during the build; the report counts these. When the review could not run,
 record `{"type": "review_result", "ran": false, "reason": "..."}`.
+
+`[iff the run only merges a base into an already-reviewed pull request]`
+Record a real `review_result` from a scoped `project-review-process` review of
+the merge, conflict resolutions, and any caller or test adaptations (not
+`"ran": false`), so the run can close `ready_to_merge` once no blocking
+finding remains.
 
 ### A review from before the run
 
