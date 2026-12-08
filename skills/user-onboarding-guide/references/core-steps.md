@@ -175,7 +175,10 @@ person can ask "What do you remember about me?" or say "Forget that".
   search and the paginated directory. To bring back an archived page, open
   **All pages**, choose **Archived pages**, open it, then select **Restore**.
 - Explain that **My proposals** holds team changes agents suggested from the
-  person's work, which the person can publish or withdraw. A number on **My
+  person's work, which the person can publish or withdraw, one at a time or
+  several at once (tick them or **Select all on this page**, then **Publish
+  selected**; **Publish all** covers every waiting proposal). A published new
+  page keeps the name the agent proposed. A number on **My
   proposals**, on the **Knowledge** link and on the ⚙ Settings button shows how
   many wait for them. A proposed archive
   keeps the current page's text and details when published; do not offer
