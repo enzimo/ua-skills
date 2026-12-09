@@ -178,7 +178,10 @@ person can ask "What do you remember about me?" or say "Forget that".
   person's work, which the person can publish or withdraw, one at a time or
   several at once (tick them or **Select all on this page**, then **Publish
   selected**; **Publish all** covers every waiting proposal). A published new
-  page keeps the name the agent proposed. A number on **My
+  page keeps the name the agent proposed. To skip proposals, the person can
+  turn on **Let agents publish team pages without asking** at the top of the
+  tab, or approve it in the Inbox when an agent asks, for that request or
+  longer; changes with private details still wait. A number on **My
   proposals**, on the **Knowledge** link and on the ⚙ Settings button shows how
   many wait for them. A proposed archive
   keeps the current page's text and details when published; do not offer
