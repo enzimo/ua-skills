@@ -11,11 +11,14 @@ To turn content that benefits from a browser layout into a hosted local
 website, use this skill. Choose the site's information shape before composing
 it: `article`, `comparison`, `how_to`, or `app`.
 
-To preserve the Universal Agents visual language, rely on the shared renderer
-for frosted surfaces, dark readable text, Inter/system fonts, ocean-blue
-controls, responsive layouts, and the static polygonal mesh background. Do not
-invent a separate theme, dark dashboard, marketing shell, or arbitrary
-model-authored HTML/CSS/JavaScript.
+To keep generated pages consistent with Universal Agents, rely on the shared
+renderer. Leave `design` unset to keep the default runtime look (frosted
+surfaces, Inter/system fonts, ocean-blue controls, and the static polygonal mesh
+background, congruent with the main interface), or choose a named look and
+structured content components from the shared visual language (`design` +
+trusted components) steered to fit the subject and stay congruent with the
+overall style. Never supply arbitrary model-authored HTML, CSS, `style`
+attributes, or JavaScript.
 
 ## Workflow
 
@@ -77,17 +80,23 @@ model-authored HTML/CSS/JavaScript.
   steps, warnings, verification checks, and progress checkboxes.
 - For `app`, consider stat cards, counters, progress trackers, task or habit
   checklists, action links, and supporting content sections.
+- For every kind (`article`, `comparison`, `how_to`, `app`), you may also include
+  an optional `design` object (`style`, `accent`, `cover`, `type`, `layout`) and
+  any of the 10 shared visual-language content components (`callout`, `infobox`,
+  `figure`, `pullquote`, `stats`, `cards`, `steps`, `timeline`, `comparison`,
+  `checklist`) inside `sections` (with `"component": "<name>"`) or a top-level
+  `components` array. See `references/site-spec.md` for the allowed names.
 - For every kind, include `title`, `summary`, `sections`, and `resources` only
   when they help. Do not force every available element into the page.
 
 ## Visual Contract
 
-- Follow `ui/DESIGN.md` when it is available. It is the source of truth for the Universal Agents polygon mesh, frosted surfaces, typography, colors, controls, Docs, Web Chat, and generated-site visual language.
-- Rely on `publish_single_page_site` for page chrome, kind-specific layout, shared runtime CSS, static polygonal background, optional state controls, and embedded chat styling.
-- Keep the site spec to structured plain text values. Do not include raw HTML, scripts, CSS, Markdown tables, color palettes, or alternate design instructions in `sections` or other fields.
-- Write copy that works inside frosted UI panels: concise headings, short paragraphs, scannable bullets, compact cards, and clear labels.
-- Use safety, warnings, and verification fields for emphasis instead of styling language such as "make this red" or "put this in a callout."
-- If the user asks for a custom brand/theme, explain that generated Universal Agents sites intentionally preserve the product UI style for consistency and readability.
+- Follow `ui/DESIGN.md` when it is available. It is the source of truth for the Universal Agents main interface and the shared visual language used by knowledge page designs and generated sites.
+- Rely on `publish_single_page_site` for page chrome, kind-specific layout, shared runtime and visual-language CSS, local bundled fonts (zero external requests), static polygonal background or SVG cover, optional state controls, and embedded chat styling.
+- Keep the site spec to structured plain text values and allowed `design` / component names. Do not include raw HTML, scripts, CSS, `style` attributes, Markdown tables, or arbitrary color palettes in `sections` or other fields; unknown design or component names, unknown fields, and unsafe URLs are refused without writing a page.
+- Write concise headings, short paragraphs, scannable bullets, compact cards, and clear labels.
+- Use safety, warnings, verification fields, and shared content components (`callout`, `infobox`, `stats`, etc.) for structure instead of styling instructions such as "make this red."
+- If the user asks for a distinct look, pick an allowed combination from the shared visual language (`design`) steered to fit the subject and stay congruent with the overall style; explain that arbitrary custom CSS, scripts, and raw HTML are not supported for security and legibility.
 
 ## Guardrails
 
