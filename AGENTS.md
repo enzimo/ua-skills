@@ -184,6 +184,11 @@ downgrade a selected model's failed assessment to a passing static-only plan.
    - Run the release tests and artifact build before pushing a release tag.
    - Publish deterministic per-skill ZIP archives and `SHA256SUMS` through the GitHub Actions release workflow.
 
+6. **Legal Compliance:**
+   - Ensure code, skills, and generated templates adhere to all applicable US federal and state legal requirements for US deployments. Fix technical compliance gaps in code and flag required operational steps (such as registering a DMCA agent with the U.S. Copyright Office) to the user before launch.
+   - When you notice code or a planned change that may violate European laws (such as GDPR or ePrivacy), warn the user clearly and log the finding in `TODO.md` under `Deferred work` (or the project's compliance log). Do not assume you should fix European-only issues automatically unless the user asks.
+   - When auditing a codebase or touching signup, frontend assets, analytics, email, billing, or user uploads, check at minimum the 6 baseline legal risks documented in `docs/legal-compliance.md` (COPPA age gate, GDPR externally hosted Google Fonts, CIPA unconsented session replay input capture, CAN-SPAM unsubscribe link and physical postal address, California Automatic Renewal Law terms next to checkout, and DMCA registered designated agent for user uploads).
+
 The `xurl` and `hf-cli` skills pair with Universal Agents bundled templates.
 Keep their broker request formats and versioned command references synchronized with
 `../universal-agents`, using `python -m scripts.sync_hub_cli_skills --check`
