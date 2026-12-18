@@ -3,11 +3,15 @@
 Pass a JSON object to
 `publish_single_page_site(site_spec_json, site_slug, site_kind)`.
 
-The renderer owns the Universal Agents visual treatment. It loads the shared
-runtime theme and static polygon mesh used by Docs and Web Chat, then renders
-the structured content into frosted panels with the embedded follow-up chat.
-Do not add styling fields, raw HTML, scripts, CSS, Markdown tables, or alternate
-theme instructions to the JSON spec.
+The renderer owns the Universal Agents visual treatment. When `design` is
+omitted, it loads the shared runtime theme and static polygon mesh used by Docs
+and Web Chat, rendering structured content into frosted panels with embedded
+follow-up chat. When `design` or shared visual-language components are included
+(on `article`, `comparison`, `how_to`, or `app` sites), the renderer applies
+the local shared visual-language stylesheet (`/docs/assets/ua-visual-language.css`),
+bundled fonts (`/docs/assets/fonts/`), and server-rendered SVG covers with zero
+external requests. Do not add raw HTML, scripts, CSS, `style` attributes,
+Markdown tables, or arbitrary styling fields to the JSON spec.
 
 All kinds may use these common fields:
 
@@ -17,13 +21,29 @@ All kinds may use these common fields:
   "summary": "Short description.",
   "conversation_id": "conversation_id_optional_focused_thread",
   "mirror_to_origin": true,
+  "design": {
+    "style": "editorial",
+    "accent": "indigo",
+    "cover": "facets",
+    "type": "literary",
+    "layout": "essay"
+  },
   "sections": [
     {
       "title": "Supporting Section",
       "body": "Concise content.",
       "items": ["Optional supporting point."]
+    },
+    {
+      "component": "callout",
+      "data": {
+        "kind": "tip",
+        "title": "Key takeaway",
+        "body": "Optional structured visual-language component."
+      }
     }
   ],
+  "components": [],
   "resources": [
     {
       "label": "Source",
@@ -150,8 +170,27 @@ Treat every field above as optional. Include only values grounded in the user's
 content. Do not add fake statistics, filler cards, arbitrary checklists, or
 progress controls without meaningful state to track.
 
-The renderer escapes HTML. Use plain text values; do not include raw HTML,
-scripts, CSS, color palettes, alternate layout instructions, or Markdown tables.
+The renderer escapes HTML. Use plain text values and allowed `design` /
+component names only; do not include raw HTML, scripts, CSS, `style` attributes,
+arbitrary color palettes, or Markdown tables.
+
+Allowed `design` values (all keys optional; omit `design` for the default
+runtime look):
+
+- `style`: `studio`, `editorial`, `blueprint`, `fieldnotes`, `dossier`, `atlas`,
+  `journal`, `gazette`, `glass`, `console`, `swiss`
+- `accent`: `indigo`, `vermilion`, `teal`, `cyan`, `forest`, `amber`, `plum`,
+  `lime`, `cobalt`, `graphite`, `oxblood`, `green`, `rose`
+- `cover`: `facets`, `aurora`, `topo`, `grid`, `shapes`, `pixels`, `none`
+- `type`: `literary`, `classic`, `modern`, `technical`, `scholarly`, `headline`,
+  `mono`
+- `layout`: `essay`, `reference`, `wide`
+
+Allowed shared content component names (usable in `sections` via
+`{"component": "<name>", "data": {...}}` or inline fields, or in the top-level
+`components` list): `callout`, `infobox`, `figure`, `pullquote`, `stats`,
+`cards`, `steps`, `timeline`, `comparison`, `checklist`. Unknown names, unknown
+fields, or unsafe URLs are refused without writing a page.
 
 If `create_focused_conversation` was used first, copy its returned `conversation_id` into this spec. Include `conversation_id` when available so the published URL tracks which conversation produced the page and the embedded chat continues that thread.
 
