@@ -189,6 +189,12 @@ downgrade a selected model's failed assessment to a passing static-only plan.
    - When you notice code or a planned change that may violate European laws (such as GDPR or ePrivacy), warn the user clearly and log the finding in `TODO.md` under `Deferred work` (or the project's compliance log). Do not assume you should fix European-only issues automatically unless the user asks.
    - When auditing a codebase or touching signup, frontend assets, analytics, email, billing, or user uploads, check at minimum the 6 baseline legal risks documented in `docs/legal-compliance.md` (COPPA age gate, GDPR externally hosted Google Fonts, CIPA unconsented session replay input capture, CAN-SPAM unsubscribe link and physical postal address, California Automatic Renewal Law terms next to checkout, and DMCA registered designated agent for user uploads).
 
+7. **Template Versioning and Updates:**
+   - Run `python3 scripts/template_version.py check` at the start of a new task or session (the check is cached locally for 48 hours; pass `--force` to check upstream immediately).
+   - If the status is `UP_TO_DATE`, `SKIPPED`, `SELF_REPO`, or `OFFLINE`, proceed with the user's task without interrupting them.
+   - If the status is `UPDATE_AVAILABLE`, summarize the version change, changelog highlights, and affected files, and ask the user whether they want to pull in the updates now (`python3 scripts/template_version.py apply`), skip this version (`python3 scripts/template_version.py skip <version>`), or decide later.
+   - Never overwrite project customizations or re-add files the project intentionally removed. Review any reported merge conflicts or manual-review files with the user before committing. See `docs/template-versioning.md`.
+
 The `xurl` and `hf-cli` skills pair with Universal Agents bundled templates.
 Keep their broker request formats and versioned command references synchronized with
 `../universal-agents`, using `python -m scripts.sync_hub_cli_skills --check`
