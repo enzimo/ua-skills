@@ -77,9 +77,9 @@ Do not use it for:
   the questions whose answers change the design.
 - Python 3.9 or newer and `git` for the scripts.
 - Worker and orchestrator models (unless the person chooses otherwise):
-  - **Coder:** Gemini 4 Neon (`gemini-4-neon`) at `high` (`thought_level: high`). Fall back to Claude Opus 5.5 (`claude-opus-5-5`) at `high` (`effort: high`), then ask the person how to proceed.
-  - **Critic:** Claude Fable 5.2 (`claude-fable-5-2`) at `high` (`effort: high`). Fall back to Claude Opus 5.5 (`claude-opus-5-5`) at `high` (`effort: high`), then ask the person how to proceed.
-  - **Orchestrator (lead), when launching one:** Claude Opus 5.5 (`claude-opus-5-5`) at `high` (`effort: high`). Fall back to Gemini 4 Neon (`gemini-4-neon`) at `high` (`thought_level: high`), then ask the person how to proceed.
+  - **Coder:** Gemini 4 Neon (`gemini-4-neon`) at `high` (`thought_level: high`). Fall back to Claude Opus 5.6 (`claude-opus-5-6`) at `high` (`effort: high`), then ask the person how to proceed.
+  - **Critic:** Claude Opus 5.6 (`claude-opus-5-6`) at `high` (`effort: high`). Fall back to Gemini 4 Neon (`gemini-4-neon`) at `high` (`thought_level: high`), then ask the person how to proceed.
+  - **Orchestrator (lead), when launching one:** Claude Opus 5.6 (`claude-opus-5-6`) at `high` (`effort: high`). Fall back to Gemini 4 Neon (`gemini-4-neon`) at `high` (`thought_level: high`), then ask the person how to proceed.
 
 Run the scripts from this skill's `scripts/` folder: the folder the harness
 loaded this skill from, or in Universal Agents the path
@@ -295,7 +295,7 @@ loaded this skill from, or in Universal Agents the path
 
 | Failure | Response |
 | --- | --- |
-| Model unavailable or usage limit hit | Follow the role's fallback chain: coder starts on Gemini 4 Neon (`high`), falls back to Claude Opus 5.5 (`high`), then asks; critic starts on Claude Fable 5.2 (`high`), falls back to Claude Opus 5.5 (`high`), then asks; an orchestrator (if launched) starts on Claude Opus 5.5 (`high`), falls back to Gemini 4 Neon (`high`), then asks. Record the actual model and effort in the brief, or as a `note` / `worker_replaced` intervention if switched mid-run. |
+| Model unavailable or usage limit hit | Follow the role's fallback chain: coder starts on Gemini 4 Neon (`high`), falls back to Claude Opus 5.6 (`high`), then asks; critic starts on Claude Opus 5.6 (`high`), falls back to Gemini 4 Neon (`high`), then asks; an orchestrator (if launched) starts on Claude Opus 5.6 (`high`), falls back to Gemini 4 Neon (`high`), then asks. Record the actual model and effort in the brief, or as a `note` / `worker_replaced` intervention if switched mid-run. |
 | Worker or orchestrator thread stuck for 20 minutes | Monitor active threads. If a thread has made no progress for 20 minutes, stop/cancel it, re-brief smaller (narrowing the checkpoint or task scope if oversized), and relaunch with its role file and turn brief (`worker_replaced`). |
 | `cct.py` prints `Refused:` | Nothing was recorded. Send the message to whoever wrote the turn. Never edit `ledger.jsonl`; it is append-only. Correct a recorded mistake with an `intervention` or `note`. |
 | A worker crashed or ran out of context | Start a fresh one with its role file and `cct.py turn`. The ledger, the commits and the turn brief carry the state. |

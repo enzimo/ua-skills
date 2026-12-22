@@ -120,8 +120,8 @@ class Driver:
             "repo": {"name": "example-owner/relay", "path": str(self.repo), "base": "main",
                      "branch": "feat/webhook-retry"},
             "workers": {
-                "coder": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh"},
-                "critic": {"runtime": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh"},
+                "coder": {"runtime": "claude-code", "model": "claude-opus-5-6", "effort": "xhigh"},
+                "critic": {"runtime": "claude-code", "model": "claude-opus-5-6", "effort": "xhigh"},
             },
             "limits": {"max_checkpoints": 9, "stall_minutes": 45},
         }

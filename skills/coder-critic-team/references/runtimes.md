@@ -20,9 +20,9 @@ Recognise the runtime from what you can see:
 the foreground:
 
 - Default models and fallbacks (unless the person chooses otherwise):
-  - **Coder:** Gemini 4 Neon (`gemini-4-neon`, `thought_level: "high"`) -> Claude Opus 5.5 (`claude-opus-5-5`, `effort: "high"`) -> ask the person.
-  - **Critic:** Claude Fable 5.2 (`claude-fable-5-2`, `effort: "high"`) -> Claude Opus 5.5 (`claude-opus-5-5`, `effort: "high"`) -> ask the person.
-  - **Orchestrator (lead), when launching one:** Claude Opus 5.5 (`claude-opus-5-5`, `effort: "high"`) -> Gemini 4 Neon (`gemini-4-neon`, `thought_level: "high"`) -> ask the person.
+  - **Coder:** Gemini 4 Neon (`gemini-4-neon`, `thought_level: "high"`) -> Claude Opus 5.6 (`claude-opus-5-6`, `effort: "high"`) -> ask the person.
+  - **Critic:** Claude Opus 5.6 (`claude-opus-5-6`, `effort: "high"`) -> Gemini 4 Neon (`gemini-4-neon`, `thought_level: "high"`) -> ask the person.
+  - **Orchestrator (lead), when launching one:** Claude Opus 5.6 (`claude-opus-5-6`, `effort: "high"`) -> Gemini 4 Neon (`gemini-4-neon`, `thought_level: "high"`) -> ask the person.
 - When a worker runs on your own provider with no settings beyond yours, use
   the `Agent` tool with the worker's `model` and `effort` (or `thought_level`)
   and `run_in_background: false`. Continue the same worker with

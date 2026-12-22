@@ -61,7 +61,7 @@ When `critic-observer` reports `runs_since_tune >= 10` for `coder-critic-team`
    (**guard slice** across repos and change types) so fixes do not cause
    forgetting on older workflows.
 4. **Propose (`M = 2` parallel candidates + contrast):** Draft **two**
-   independent candidate skill edits (prefer one with Claude Opus 5.5 and one
+   independent candidate skill edits (prefer one with Claude Opus 5.6 and one
    with Gemini 4 Neon, both on `high`), evaluate both against the Fix + Guard
    slice, and contrast winner (`m+`) vs. loser (`m-`) to verify why the winner
    avoids over-triggering.

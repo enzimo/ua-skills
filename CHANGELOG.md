@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `coder-critic-team`: updated default model and fallback chains to use Claude
+  Opus 5.6 (`claude-opus-5-6`) in place of Claude Fable 5.2 and Claude Opus 5.5
+  (coder: Gemini 4 Neon -> Claude Opus 5.6 -> ask; critic and orchestrator:
+  Claude Opus 5.6 -> Gemini 4 Neon -> ask).
 - `coder-critic-team`: an acceptance criterion decided by measurements names
   the real measurement and its repeat runs. Cheap stand-ins such as prompt
   sizes only choose which variants to measure. The baseline is rerun first to
