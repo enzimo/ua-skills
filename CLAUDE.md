@@ -18,7 +18,9 @@ controls; full access to `mcp:crawl4ai` covers every Crawl4AI tool. A
 connection whose operator configuration declares credential slots uses the
 stored token linked to `mcp:crawl4ai` (the person's own link first, then the
 team's while the team shares it). Never treat an OpenShell lease as MCP authority or copy a token into
-configuration.
+configuration. Keep the skill's guidance on empty or near-empty HTTP 200 `crawl4ai_md` responses on
+JS-rendered SPAs (such as `x.com`) and the fallback to `crawl4ai_crawl` with `crawler_config`
+(`css:` `wait_for`, `delay_before_return_html`, and optional `css_selector`) aligned with Crawl4AI 0.9.x.
 
 ## Commands
 

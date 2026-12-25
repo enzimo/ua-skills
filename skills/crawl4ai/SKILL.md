@@ -1,6 +1,6 @@
 ---
 name: crawl4ai
-description: Use the installed Crawl4AI 0.9.2 MCP server for rendered retrieval, clean Markdown or HTML, screenshots, PDFs, structured extraction, configurable crawling, JavaScript execution, and Crawl4AI documentation queries. Use whenever a task needs browser-rendered page content, visual/document capture, or extraction from modern websites.
+description: Use the installed Crawl4AI 0.9.x MCP server for rendered retrieval, clean Markdown or HTML, screenshots, PDFs, structured extraction, configurable crawling, JavaScript execution, and Crawl4AI documentation queries. Use whenever a task needs browser-rendered page content, visual/document capture, or extraction from modern websites.
 ---
 
 # Crawl4AI MCP
@@ -59,12 +59,12 @@ the person to link the right one; the new link replaces the old one.
 
 ## Available Tools
 
-Use the model-visible MCP schema as the authority for each call. Crawl4AI 0.9.2
+Use the model-visible MCP schema as the authority for each call. Crawl4AI 0.9.x
 normally exposes:
 
 | Tool | Use |
 |---|---|
-| `crawl4ai_md` | Render one page and return Markdown with supported filtering options |
+| `crawl4ai_md` | Render one page and return Markdown with supported filtering options (no wait options; may return empty Markdown on JS-rendered SPAs) |
 | `crawl4ai_html` | Return preprocessed HTML for inspection or schema design |
 | `crawl4ai_screenshot` | Capture a rendered full-page PNG |
 | `crawl4ai_pdf` | Render a page as PDF |
@@ -82,9 +82,10 @@ operator policy permit it.
 1. Choose the narrowest upstream tool that produces the requested result.
 2. Read its live schema before composing advanced arguments. Use
    `crawl4ai_ask` when a configuration or result field is unclear.
-3. Prefer `crawl4ai_md` for readable source material and `crawl4ai_crawl` for
-   multiple URLs, extraction strategies, browser settings, crawler settings,
-   declarative hooks, or streaming behavior.
+3. Prefer `crawl4ai_md` for static or server-rendered readable pages, and use
+   `crawl4ai_crawl` whenever a page needs wait or delay settings (such as
+   JavaScript-rendered SPAs), multiple URLs, extraction strategies, browser
+   settings, crawler settings, declarative hooks, or streaming behavior.
 4. Use `crawl4ai_html` when Markdown removes structure needed to design a CSS,
    XPath, regex, or other supported extraction strategy.
 5. Use `crawl4ai_screenshot` or `crawl4ai_pdf` whenever the user requests a
@@ -92,6 +93,58 @@ operator policy permit it.
    the response path supported by the active agent runtime.
 6. Keep URL batches bounded and use focused extraction/filtering so large page
    bodies do not overwhelm the model context.
+
+## JavaScript-Rendered Pages and Empty `crawl4ai_md` Results
+
+`crawl4ai_md` has no wait options (`wait_for`, `delay_before_return_html`, or
+`wait_until`) and captures the DOM immediately after initial load, applying the
+`fit` content filter by default. On client-rendered SPAs (such as `x.com`),
+`crawl4ai_md` can return HTTP 200 and `"success": true` while `markdown` is
+empty, near-empty (whitespace or a handful of characters), or only a generic
+loading or JavaScript-required shell.
+
+1. Never treat HTTP 200 or `"success": true` from `crawl4ai_md` as proof that
+   the page rendered or that an empty body means the site cannot be read.
+2. Inspect the returned `markdown` field before drawing conclusions. When a
+   target page should have substantive content but `markdown` is empty,
+   near-empty, or shell-only:
+   - For a static page where `f="fit"` may have over-pruned short text, retry
+     `crawl4ai_md` with `f="raw"`.
+   - For a JavaScript-rendered page—or when `f="raw"` is still empty or
+     shell-only—fall back to `crawl4ai_crawl` with `urls` and `crawler_config`
+     (confirming exact field names against the live MCP schema).
+3. Configure `crawler_config` with bounded wait settings:
+   - `wait_for`: pass a CSS selector prefixed with `css:` (for example
+     `"css:article"` or `"css:main"`). Do not pass JavaScript expressions
+     (`js:...`, `() => ...`, or `function...`); Crawl4AI 0.9.x rejects
+     JavaScript `wait_for` conditions on untrusted API/MCP requests.
+   - `delay_before_return_html`: add a short settle delay in seconds after load
+     and `wait_for` (for example `2` or `3`, bounded by the server ceiling).
+   - `css_selector`: optionally scope extraction to a known content container
+     (for example `"article"` or `"main"`). Omit `css_selector` when the page
+     structure is unknown so a mismatched selector does not drop content.
+   - `wait_for_timeout` or `page_timeout` (milliseconds) and `wait_until`
+     (`"load"` or `"networkidle"`): set bounded values only when needed; avoid
+     `networkidle` on SPAs that keep background connections open.
+
+Example fallback for a JavaScript-rendered post page such as `x.com`:
+
+```json
+{
+  "urls": ["https://x.com/exampleuser/status/1234567890"],
+  "crawler_config": {
+    "wait_for": "css:article",
+    "delay_before_return_html": 3,
+    "css_selector": "article"
+  }
+}
+```
+
+If a specific `wait_for` or `css_selector` times out or returns empty output on
+an unfamiliar site, retry `crawl4ai_crawl` once with a broader selector or with
+`delay_before_return_html` alone (omitting `css_selector`), then inspect the
+returned status code, error message, and rendered text before concluding the
+page is login-walled, blocked, or empty.
 
 ## Extraction and Browser Configuration
 
@@ -101,7 +154,7 @@ and extraction strategies only through fields present in the live
 extraction when the page structure supports it; use server-backed LLM
 extraction only when deterministic strategies are unsuitable.
 
-Crawl4AI 0.9.2 accepts declarative hook actions rather than arbitrary Python
+Crawl4AI 0.9.x accepts declarative hook actions rather than arbitrary Python
 hook code. Use only hook actions accepted by the live schema. Never attempt to
 smuggle code, credentials, provider keys, proxy settings, persistent sessions,
 or unsupported browser initialization through unrelated fields.
@@ -150,8 +203,13 @@ provides a supported field or declarative hook for them.
   the live schema or consult `crawl4ai_ask`.
 - JavaScript or hook denial: respect the server policy and use a lower-risk
   supported operation where it can still satisfy the request.
+- Empty or near-empty `crawl4ai_md` output with HTTP 200 / `"success": true`:
+  do not conclude the page is unreadable; follow the JS-rendered fallback above
+  using `crawl4ai_crawl` with `crawler_config` (`wait_for` with a `css:`
+  selector, `delay_before_return_html`, and optional `css_selector`).
 - Target-site block or timeout: retry only with bounded, relevant browser
   settings, then use another authorized source if appropriate.
 
-Do not interpret an MCP routing or authorization failure as evidence that the
-target website itself cannot be rendered.
+Do not interpret an MCP routing failure, authorization failure, or unwaited
+empty `crawl4ai_md` response as evidence that the target website itself cannot
+be rendered.
