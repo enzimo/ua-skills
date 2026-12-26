@@ -1,4 +1,6 @@
 import importlib.util
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -130,6 +132,87 @@ Reproduce the alert, isolate the failing component, restore service, and verify 
 
             self.assertTrue(valid, message)
 
+    def test_validator_resolves_relative_dot_path(self):
+        with tempfile.TemporaryDirectory() as output_dir:
+            skill_dir = self.write_skill(
+                Path(output_dir),
+                "incident-triage",
+                """---
+name: incident-triage
+description: Guides incident triage when a service alert requires diagnosis and recovery.
+---
+
+# Incident triage
+
+Reproduce the alert, isolate the failing component, restore service, and verify recovery.
+""",
+            )
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(skill_dir)
+                valid, message = QUICK_VALIDATE.validate_skill(".")
+            finally:
+                os.chdir(previous_cwd)
+
+            self.assertTrue(valid, message)
+
+    def test_validator_accepts_quoted_and_multiline_yaml_frontmatter(self):
+        for label, frontmatter in (
+            (
+                "quoted_name_and_description",
+                'name: "incident-triage"\ndescription: "Guides incident triage safely."',
+            ),
+            (
+                "folded_block_scalar",
+                "name: incident-triage\ndescription: >\n  Guides incident triage\n  when alerts fire.",
+            ),
+            (
+                "literal_block_scalar",
+                "name: incident-triage\ndescription: |-\n  Guides incident triage\n  when alerts fire.",
+            ),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as output_dir:
+                skill_dir = self.write_skill(
+                    Path(output_dir),
+                    "incident-triage",
+                    f"---\n{frontmatter}\n---\n\n# Incident triage\n\nVerify recovery.\n",
+                )
+                valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
+                self.assertTrue(valid, message)
+
+    def test_validator_rejects_empty_quoted_and_multiline_angle_brackets(self):
+        for label, frontmatter, expected in (
+            (
+                "empty_double_quoted_description",
+                'name: incident-triage\ndescription: ""',
+                "missing or empty 'description'",
+            ),
+            (
+                "empty_single_quoted_description",
+                "name: incident-triage\ndescription: ''",
+                "missing or empty 'description'",
+            ),
+            (
+                "literal_block_with_angle_brackets",
+                "name: incident-triage\ndescription: |\n  Handles <raw> input.",
+                "angle brackets",
+            ),
+            (
+                "folded_block_with_angle_brackets",
+                "name: incident-triage\ndescription: >\n  Handles <raw> input.",
+                "angle brackets",
+            ),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as output_dir:
+                skill_dir = self.write_skill(
+                    Path(output_dir),
+                    "incident-triage",
+                    f"---\n{frontmatter}\n---\n\n# Incident triage\n\nVerify recovery.\n",
+                )
+                valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
+                self.assertFalse(valid, f"{label} unexpectedly passed")
+                self.assertIn(expected, message.casefold())
+
 
 class SkillPackagerTests(unittest.TestCase):
     def test_packager_excludes_python_cache_artifacts(self):
@@ -161,6 +244,17 @@ Reproduce the alert, isolate the failing component, restore service, and verify 
             with zipfile.ZipFile(archive_path) as archive:
                 names = archive.namelist()
             self.assertEqual(names, ["incident-triage/SKILL.md"])
+
+    def test_packager_cli_usage_mentions_actual_script_path(self):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "package_skill.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("skills/skill-creator/scripts/package_skill.py", proc.stdout)
+        self.assertNotIn("utils/package_skill.py", proc.stdout)
 
 
 if __name__ == "__main__":

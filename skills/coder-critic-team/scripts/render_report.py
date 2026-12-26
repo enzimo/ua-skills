@@ -2,7 +2,7 @@
 """Render the coder-critic work report from the statistics cct.py computes.
 
     render_report.py STATS.json --mode page --out report.html
-    render_report.py STATS.json --mode t3   --out report.t3.html
+    render_report.py STATS.json --mode t3   --out report-t3.html
 
 The output is one self-contained HTML file with inline CSS and no scripts, so
 it also opens where scripts are blocked. `page` uses the report's own light

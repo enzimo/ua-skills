@@ -3,11 +3,11 @@
 Skill Packager - Creates a distributable zip file of a skill folder
 
 Usage:
-    python utils/package_skill.py <path/to/skill-folder> [output-directory]
+    python skills/skill-creator/scripts/package_skill.py <path/to/skill-folder> [output-directory]
 
 Example:
-    python utils/package_skill.py skills/public/my-skill
-    python utils/package_skill.py skills/public/my-skill ./dist
+    python skills/skill-creator/scripts/package_skill.py skills/my-skill
+    python skills/skill-creator/scripts/package_skill.py skills/my-skill ./dist
 """
 
 import sys
@@ -78,8 +78,8 @@ def package_skill(skill_path, output_dir=None):
     # Create the zip file
     try:
         with zipfile.ZipFile(zip_filename, "w", zipfile.ZIP_DEFLATED) as zipf:
-            # Walk through the skill directory
-            for file_path in skill_path.rglob("*"):
+            # Walk through the skill directory in deterministic order
+            for file_path in sorted(skill_path.rglob("*")):
                 if file_path.is_file() and should_package(file_path, skill_path):
                     # Calculate the relative path within the zip
                     arcname = file_path.relative_to(skill_path.parent)
@@ -97,11 +97,11 @@ def package_skill(skill_path, output_dir=None):
 def main():
     if len(sys.argv) < 2:
         print(
-            "Usage: python utils/package_skill.py <path/to/skill-folder> [output-directory]"
+            "Usage: python skills/skill-creator/scripts/package_skill.py <path/to/skill-folder> [output-directory]"
         )
         print("\nExample:")
-        print("  python utils/package_skill.py skills/public/my-skill")
-        print("  python utils/package_skill.py skills/public/my-skill ./dist")
+        print("  python skills/skill-creator/scripts/package_skill.py skills/my-skill")
+        print("  python skills/skill-creator/scripts/package_skill.py skills/my-skill ./dist")
         sys.exit(1)
 
     skill_path = sys.argv[1]
