@@ -18,10 +18,12 @@ controls; full access to `mcp:crawl4ai` covers every Crawl4AI tool. A
 connection whose operator configuration declares credential slots uses the
 stored token linked to `mcp:crawl4ai` (the person's own link first, then the
 team's while the team shares it). Never treat an OpenShell lease as MCP authority or copy a token into
-configuration. Keep the `crawl4ai` skill aligned with treating blank or
-JavaScript-shell responses as failed reads, retrying late-loading pages (such as
-public X posts) via `crawl4ai_crawl` with explicit `crawler_config` wait
-settings, and reading offloaded JSON results directly via
+configuration. Keep the `crawl4ai` skill aligned with Crawl4AI 0.9.x: treating
+empty, near-empty, or JavaScript-shell HTTP 200 `crawl4ai_md` responses as
+failed reads, falling back on late-loading JS-rendered SPAs (such as public
+`x.com` posts) to `crawl4ai_crawl` with explicit `crawler_config` wait settings
+(`css:` `wait_for`, `delay_before_return_html`, and optional `css_selector`), and
+reading offloaded JSON results directly via
 `inspect_tool_result_artifact(action="read_json", json_path=...)` and
 `start_char` pagination.
 
