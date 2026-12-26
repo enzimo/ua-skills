@@ -79,7 +79,7 @@ administrator as one Inbox card to approve:
 
 In Web Chat, **Settings → Team** lists the agents, their types, connected
 MCP servers, and **File Retention** (how long uploads, scratch files, saved
-tool outputs, quiet scheduled runs, audit history, activity events, schedule
+tool outputs, quiet scheduled runs, audit history, activity events and telemetry, schedule
 receipts, and execution records are kept, plus the per-person and team storage
 notice steps).
 
