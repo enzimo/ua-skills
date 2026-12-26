@@ -19,6 +19,16 @@ SEMVER = re.compile(
     r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
 )
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+PYTHON_CACHE_SUFFIXES = {".pyc", ".pyo"}
+
+
+def should_package(source: Path, skill: Path) -> bool:
+    """Exclude Python bytecode caches that never belong in a skill archive."""
+    relative = source.relative_to(skill)
+    return (
+        "__pycache__" not in relative.parts
+        and source.suffix not in PYTHON_CACHE_SUFFIXES
+    )
 
 
 def read_version(root: Path = ROOT) -> str:
@@ -46,7 +56,11 @@ def archive_skill(skill: Path, destination: Path) -> None:
     with zipfile.ZipFile(
         destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
     ) as archive:
-        for source in sorted(path for path in skill.rglob("*") if path.is_file()):
+        for source in sorted(
+            path
+            for path in skill.rglob("*")
+            if path.is_file() and should_package(path, skill)
+        ):
             relative = source.relative_to(skill.parent).as_posix()
             info = zipfile.ZipInfo(relative, ZIP_TIMESTAMP)
             info.compress_type = zipfile.ZIP_DEFLATED

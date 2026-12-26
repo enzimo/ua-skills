@@ -36,6 +36,42 @@ class ReleaseBuildTests(unittest.TestCase):
             with zipfile.ZipFile(first_archive) as archive:
                 self.assertIn("brave-search/SKILL.md", archive.namelist())
 
+    def test_skill_archives_exclude_python_cache_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "sample-skill"
+            (skill / "scripts" / "__pycache__").mkdir(parents=True)
+            (skill / "SKILL.md").write_text(
+                "---\nname: sample-skill\ndescription: Sample skill.\n---\n",
+                encoding="utf-8",
+            )
+            (skill / "scripts" / "helper.py").write_text("print('ok')\n", encoding="utf-8")
+            (skill / "scripts" / "__pycache__" / "helper.cpython-312.pyc").write_bytes(
+                b"bytecode"
+            )
+            (skill / "scripts" / "stale.pyo").write_bytes(b"bytecode")
+
+            archive_path = root / "sample-skill.zip"
+            BUILD_RELEASE.archive_skill(skill, archive_path)
+            with zipfile.ZipFile(archive_path) as archive:
+                self.assertEqual(
+                    archive.namelist(),
+                    ["sample-skill/SKILL.md", "sample-skill/scripts/helper.py"],
+                )
+
+    def test_script_skills_exclude_bytecode_after_imports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("skill-creator", "coder-critic-team"):
+                archive_path = Path(tmp) / f"{name}.zip"
+                BUILD_RELEASE.archive_skill(ROOT / "skills" / name, archive_path)
+                with zipfile.ZipFile(archive_path) as archive:
+                    bad = [
+                        entry
+                        for entry in archive.namelist()
+                        if "__pycache__" in entry or entry.endswith((".pyc", ".pyo"))
+                    ]
+                    self.assertEqual(bad, [], f"Unexpected bytecode in {name}: {bad}")
+
 
 if __name__ == "__main__":
     unittest.main()

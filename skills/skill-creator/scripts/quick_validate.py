@@ -19,10 +19,87 @@ GENERATED_EXAMPLE_PATHS = (
 )
 
 
+BLOCK_SCALAR = re.compile(r"^([|>])(?:[+-]?\d*|\d*[+-]?)(?:\s+#.*)?$")
+
+
+def _unquote_yaml_scalar(raw):
+    """Strip matching YAML single or double quotes from a single-line scalar."""
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return raw[1:-1].replace('\\"', '"').replace("\\\\", "\\").strip()
+    if len(raw) >= 2 and raw[0] == "'" and raw[-1] == "'":
+        return raw[1:-1].replace("''", "'").strip()
+    return raw.strip()
+
+
+def _collect_indented_lines(lines, start_index):
+    """Collect indented (and intervening blank) lines belonging to a YAML scalar."""
+    collected = []
+    index = start_index
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip():
+            collected.append("")
+            index += 1
+            continue
+        if line[0] in (" ", "\t"):
+            collected.append(line)
+            index += 1
+            continue
+        break
+    while collected and not collected[-1].strip():
+        collected.pop()
+    return collected
+
+
 def frontmatter_value(frontmatter, field):
-    """Extract one single-line YAML frontmatter value."""
-    match = re.search(rf"^{re.escape(field)}:\s*(.+?)\s*$", frontmatter, re.MULTILINE)
-    return match.group(1).strip() if match else None
+    """Extract a YAML frontmatter scalar value (single-line, quoted, or block)."""
+    lines = frontmatter.splitlines()
+    pattern = re.compile(rf"^{re.escape(field)}:(.*)$")
+    for idx, line in enumerate(lines):
+        match = pattern.match(line)
+        if not match:
+            continue
+        rest = match.group(1).strip()
+        block = BLOCK_SCALAR.match(rest)
+        if block:
+            body_lines = _collect_indented_lines(lines, idx + 1)
+            if not body_lines:
+                return None
+            non_empty = [item for item in body_lines if item.strip()]
+            indent = min(len(item) - len(item.lstrip(" \t")) for item in non_empty)
+            dedented = [item[indent:] if item.strip() else "" for item in body_lines]
+            if block.group(1) == "|":
+                value = "\n".join(dedented).strip()
+            else:
+                paragraphs = []
+                current = []
+                for item in dedented:
+                    if not item.strip():
+                        if current:
+                            paragraphs.append(" ".join(current))
+                            current = []
+                    else:
+                        current.append(item.strip())
+                if current:
+                    paragraphs.append(" ".join(current))
+                value = "\n\n".join(paragraphs).strip()
+            return value or None
+
+        if not rest:
+            continuation = _collect_indented_lines(lines, idx + 1)
+            value = " ".join(item.strip() for item in continuation if item.strip())
+            return value or None
+
+        if (len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ('"', "'")):
+            value = _unquote_yaml_scalar(rest)
+            return value or None
+
+        continuation = _collect_indented_lines(lines, idx + 1)
+        if continuation:
+            parts = [rest] + [item.strip() for item in continuation if item.strip()]
+            return " ".join(parts).strip() or None
+        return rest or None
+    return None
 
 
 def unfinished_scaffold(skill_path, skill_content):
@@ -49,6 +126,7 @@ def validate_skill(skill_path):
     skill_path = Path(skill_path)
     if not skill_path.is_dir():
         return False, f"Skill directory not found: {skill_path}"
+    skill_path = skill_path.resolve()
 
     skill_md = skill_path / "SKILL.md"
     if not skill_md.is_file():
