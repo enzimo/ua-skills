@@ -82,15 +82,37 @@ operator policy permit it.
 1. Choose the narrowest upstream tool that produces the requested result.
 2. Read its live schema before composing advanced arguments. Use
    `crawl4ai_ask` when a configuration or result field is unclear.
-3. Prefer `crawl4ai_md` for readable source material and `crawl4ai_crawl` for
+3. Prefer `crawl4ai_md` for static or server-rendered readable source material.
+   Use `crawl4ai_crawl` for JavaScript-rendered pages that load content after
+   initial HTML arrives (such as public X posts and single-page apps), or when
    multiple URLs, extraction strategies, browser settings, crawler settings,
-   declarative hooks, or streaming behavior.
-4. Use `crawl4ai_html` when Markdown removes structure needed to design a CSS,
+   declarative hooks, or streaming behavior are needed.
+4. Treat an empty, near-empty, or "JavaScript is required" response as a failed
+   read even when the tool returns `success: true`. Retry with `crawl4ai_crawl`
+   using an explicit wait configuration before concluding a page cannot be read.
+5. Pass `urls` to `crawl4ai_crawl` as a JSON array of URL strings and pass
+   `crawler_config` as a JSON object. For public X (`x.com`) posts and linked
+   long-form X articles, use:
+   - `urls`: `["https://x.com/exampleuser/status/1234567890"]`
+   - `crawler_config`: `{"wait_for": "css:article", "delay_before_return_html": 3, "css_selector": "article"}`
+   This works only for posts visible without logging in; private or login-gated
+   posts and some replies cannot be read this way, and linking `cli:x` for
+   posting does not grant web-reading access.
+6. When an oversized `crawl4ai_crawl` JSON result is saved as a tool-result
+   artifact, inspect `json_outline` and go straight to the Markdown field with
+   `inspect_tool_result_artifact(manifest_path=..., action="read_json", json_path="results[0].markdown.raw_markdown")`
+   (or `results[0].markdown.fit_markdown` when populated). If `truncated` is
+   `true`, continue with `start_char=<next_char>` until all pages are read. Use
+   `action="json_outline"` to discover other fields, `action="grep"` for
+   targeted search inside long lines, or `action="read_chars"` with `start_char`
+   for raw slices; do not rely on line-based `head`/`read_range` pagination on
+   single-line JSON results.
+7. Use `crawl4ai_html` when Markdown removes structure needed to design a CSS,
    XPath, regex, or other supported extraction strategy.
-5. Use `crawl4ai_screenshot` or `crawl4ai_pdf` whenever the user requests a
+8. Use `crawl4ai_screenshot` or `crawl4ai_pdf` whenever the user requests a
    visual or document capture. Preserve and deliver the MCP result content in
    the response path supported by the active agent runtime.
-6. Keep URL batches bounded and use focused extraction/filtering so large page
+9. Keep URL batches bounded and use focused extraction/filtering so large page
    bodies do not overwhelm the model context.
 
 ## Extraction and Browser Configuration
@@ -152,6 +174,11 @@ provides a supported field or declarative hook for them.
   supported operation where it can still satisfy the request.
 - Target-site block or timeout: retry only with bounded, relevant browser
   settings, then use another authorized source if appropriate.
+- Blank or JavaScript-shell response despite `success: true`: treat the read as
+  failed rather than complete. Retry once with `crawl4ai_crawl` using
+  `crawler_config` wait settings (such as `wait_for`, `delay_before_return_html`,
+  and a focused `css_selector`). If the page is login-gated, deleted, or still
+  empty after waiting, report that clearly instead of guessing its contents.
 
 Do not interpret an MCP routing or authorization failure as evidence that the
 target website itself cannot be rendered.
