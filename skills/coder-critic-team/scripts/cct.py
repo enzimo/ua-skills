@@ -20,6 +20,7 @@ import argparse
 import copy
 import datetime as dt
 import json
+import math
 import os
 import re
 import shutil
@@ -92,8 +93,11 @@ class CctError(Exception):
 # --------------------------------------------------------------------- utils
 
 def now_iso(at: Optional[str] = None) -> str:
-    if at:
-        parsed = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+    if at is not None:
+        try:
+            parsed = dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise CctError(f"invalid timestamp '{at}': expected ISO 8601") from exc
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=dt.timezone.utc)
         return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -159,7 +163,11 @@ def worktree_problem(repo: str) -> str:
 
 def read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CctError(f"cannot read {path}: {exc.strerror or exc}") from exc
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise CctError(f"{path} is not valid JSON: {exc}") from exc
 
@@ -202,6 +210,19 @@ def one_of(value: Any, allowed: List[str], where: str) -> str:
     if value not in allowed:
         raise CctError(f"{where}: '{value}' is not one of {', '.join(allowed)}")
     return value
+
+
+def validate_limits(limits: Any, where: str, nonempty: bool = False) -> Dict[str, Any]:
+    if not isinstance(limits, dict):
+        raise CctError(f"{where}: 'limits' must be a JSON object")
+    if nonempty and not limits:
+        raise CctError(f"{where}: give at least one limit")
+    for key, value in limits.items():
+        one_of(key, LIMIT_KEYS, f"{where} key")
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value <= 0):
+            raise CctError(f"{where}: {key} must be a positive number")
+    return limits
 
 
 def id_order(value: str) -> Tuple[str, int]:
@@ -257,9 +278,12 @@ class Run:
         for n, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
             if line.strip():
                 try:
-                    self.events.append(json.loads(line))
+                    event = json.loads(line)
                 except json.JSONDecodeError as exc:
                     raise CctError(f"{self.path}:{n} is corrupt: {exc}") from exc
+                if not isinstance(event, dict) or "type" not in event or "data" not in event:
+                    raise CctError(f"{self.path}:{n} is corrupt: expected a ledger event object")
+                self.events.append(event)
         if not self.events or self.events[0]["type"] != "brief":
             raise CctError(f"{self.path} does not start with a brief")
         self.brief = self.events[0]["data"]
@@ -373,6 +397,11 @@ class Run:
                 self.findings[fid]["fix_round"] = self.fix_rounds
                 self.findings[fid].pop("rechecked", None)
         elif kind == "finding_update":
+            fix_cps = self.fix_checkpoints() if self.in_fix else []
+            can_recheck = (not fix_cps) or (
+                not self.pending_review
+                and (self.pr or {}).get("updated_seq", 0) >= fix_cps[-1]["seq"]
+            )
             for upd in data["updates"]:
                 finding = self.findings[upd["finding"]]
                 # Each update replaces the last one's reason, so no stale note
@@ -381,7 +410,7 @@ class Run:
                     finding.pop(key, None)
                 finding.update({k: v for k, v in upd.items() if k != "finding"})
                 finding["update_seq"] = event["seq"]
-                if self.in_fix and finding.get("fix_round") == self.fix_rounds:
+                if self.in_fix and can_recheck and finding.get("fix_round") == self.fix_rounds:
                     finding["rechecked"] = True
             if self.in_fix and not self.unchecked_fix_findings():
                 self.in_fix = False
@@ -418,13 +447,13 @@ class Run:
                 unchecked.append(base)
                 continue
             curr = hist[-1]
-            prev = hist[-2] if len(hist) >= 2 else None
+            last_pass = next((h for h in reversed(hist[:-1]) if h["passed"]), None)
             entry = {**base, "passed": curr["passed"], "evidence": curr["evidence"],
                      "round": curr.get("round"), "actor": curr.get("actor")}
             if not curr["passed"] and c.get("layer") == "deterministic":
                 layer1_failed.append(cid)
-            if prev is not None and prev["passed"] and not curr["passed"]:
-                regressed.append({**entry, "priority": 2, "prev_round": prev.get("round")})
+            if not curr["passed"] and last_pass is not None:
+                regressed.append({**entry, "priority": 2, "prev_round": last_pass.get("round")})
             elif not curr["passed"]:
                 unsolved.append({**entry, "priority": 1})
             else:
@@ -449,6 +478,13 @@ class Run:
     def unchecked_fix_findings(self) -> List[str]:
         return [fid for fid, f in self.findings.items()
                 if f.get("fix_round") == self.fix_rounds and not f.get("rechecked")]
+
+    def fix_checkpoints(self) -> List[Dict[str, Any]]:
+        if not self.fix_rounds:
+            return []
+        base = f"fix{self.fix_rounds}"
+        return [c for c in self.checkpoints
+                if c["round"] == base or c["round"].startswith(base + "-")]
 
     def limit(self, key: str, default: Any) -> Any:
         value = self.limits.get(key)
@@ -519,8 +555,7 @@ class Run:
             return [{"actor": "coder", "type": "plan"}]
         if self.in_fix:
             base = f"fix{self.fix_rounds}"
-            fix_cps = [c for c in self.checkpoints
-                       if c["round"] == base or c["round"].startswith(base + "-")]
+            fix_cps = self.fix_checkpoints()
             if not fix_cps:
                 return [{"actor": "coder", "type": "checkpoint", "round": base,
                          "why": "fix the requested findings"}]
@@ -744,8 +779,12 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
             one_of(need(pos, "position", pw), POSITIONS, pw)
             if pos["position"] != "withdraw":
                 need(pos, "argument", pw)
+            elif "argument" in pos:
+                text_of(pos, "argument", pw)
             if pos["position"] == "amend":
                 need(pos, "amended_suggestion", pw)
+            elif "amended_suggestion" in pos:
+                text_of(pos, "amended_suggestion", pw)
         data["positions"] = [{k: p[k] for k in ("item", "position", "argument", "amended_suggestion")
                               if k in p} for p in positions]
         rnd = run.items[pending[0]]["round"]
@@ -763,7 +802,10 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
             need(tests, "not_run", f"{where} tests")
         else:
             for key in ("passed", "failed"):
-                need(tests, key, f"{where} tests", int)
+                if need(tests, key, f"{where} tests", int) < 0:
+                    raise CctError(f"{where} tests: '{key}' must be non-negative")
+        if "command" in tests and tests["command"] is not None:
+            text_of(tests, "command", f"{where} tests")
         data["tests"] = tests
         data["deviations"] = list_of(turn, "deviations", where, str, required=False)
         addresses = list_of(turn, "addresses", where, str, required=False)
@@ -784,21 +826,24 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
                                            if expected[0].get("update") else
                                            "there is no pull request to update yet"))
         if not update:
-            data["url"] = need(turn, "url", where)
+            data["url"] = web_link(turn, "url", where)
             existing = run.brief.get("pull_request")
             if existing:
-                if data["url"].strip().rstrip("/") != existing["url"].rstrip("/"):
+                if data["url"].rstrip("/") != existing["url"].rstrip("/"):
                     raise CctError(f"{where}: the brief names the existing pull request "
                                    f"{existing['url']}; push to that one and record it, do not "
                                    "open another")
                 data["existing"] = True
-        for key in ("url", "title"):
-            if key in turn:
-                data[key] = text_of(turn, key, where)
+        elif "url" in turn:
+            data["url"] = web_link(turn, "url", where)
+        if "title" in turn:
+            data["title"] = text_of(turn, "title", where)
         if "number" in turn:
             data["number"] = need(turn, "number", where, int)
         if "draft" in turn:
-            data["draft"] = bool(turn["draft"])
+            if not isinstance(turn["draft"], bool):
+                raise CctError(f"{where}: 'draft' must be true or false")
+            data["draft"] = turn["draft"]
         if update:
             data["update"] = True
             rnd = f"fix{run.fix_rounds}"
@@ -843,14 +888,7 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
         data["text"] = need(turn, "text", where)
 
     elif kind == "limits":
-        limits = need(turn, "limits", where, dict)
-        for key, value in limits.items():
-            one_of(key, LIMIT_KEYS, f"{where} key")
-            if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
-                raise CctError(f"{where}: {key} must be a positive number")
-        if not limits:
-            raise CctError(f"{where}: give at least one limit")
-        data["limits"] = limits
+        data["limits"] = validate_limits(need(turn, "limits", where, dict), where, nonempty=True)
         data["reason"] = need(turn, "reason", where)
 
     elif kind == "review_result":
@@ -990,6 +1028,14 @@ def check_close(run: Run, outcome: str, where: str) -> None:
     problems = []
     if not run.pr:
         problems.append("there is no pull request")
+    if run.pending_review:
+        problems.append(f"{round_label(run.pending_review)} is waiting for the critic's review")
+    if run.pr and run.reviewed_head() and run.pr.get("head_sha") != run.reviewed_head():
+        problems.append("the pull request does not have the last reviewed checkpoint; "
+                        "push a pr update first")
+    if run.in_fix:
+        problems.append(f"fix round {run.fix_rounds} is still open "
+                        f"({span(run.unchecked_fix_findings())} not re-checked)")
     if not run.review_ran():
         problems.append("the project review has not run")
     stale = run.not_rechecked()
@@ -1088,21 +1134,30 @@ def cmd_init(args: argparse.Namespace) -> None:
     if not criteria:
         raise CctError("brief: list at least one acceptance criterion")
     normalised_criteria = []
+    seen_ids = set()
     for n, c in enumerate(criteria, 1):
+        cw = f"brief criterion {n}"
         if isinstance(c, dict):
-            entry = {"id": c.get("id") or f"A{n}", "text": need(c, "text", f"brief criterion {n}")}
+            cid = need(c, "id", cw).strip() if c.get("id") is not None else f"A{n}"
+            entry = {"id": cid, "text": need(c, "text", cw)}
             if c.get("layer") is not None:
                 raw_layer = str(c["layer"]).strip().lower()
                 if raw_layer not in LAYER_ALIASES:
                     raise CctError(
-                        f"brief criterion {n}: 'layer' must be deterministic/L1 or semantic/L2"
+                        f"{cw}: 'layer' must be deterministic/L1 or semantic/L2"
                     )
                 entry["layer"] = LAYER_ALIASES[raw_layer]
             if c.get("check") is not None:
-                entry["check"] = need(c, "check", f"brief criterion {n}")
+                entry["check"] = need(c, "check", cw)
             normalised_criteria.append(entry)
+        elif isinstance(c, str) and c.strip():
+            cid = f"A{n}"
+            normalised_criteria.append({"id": cid, "text": c})
         else:
-            normalised_criteria.append({"id": f"A{n}", "text": str(c)})
+            raise CctError(f"{cw}: must be a non-empty string or JSON object")
+        if cid in seen_ids:
+            raise CctError(f"{cw}: duplicate acceptance criterion id '{cid}'")
+        seen_ids.add(cid)
     brief["acceptance_criteria"] = normalised_criteria
     for key in ("features", "non_goals", "constraints"):
         brief[key] = list_of(brief, key, where, str, required=False)
@@ -1121,11 +1176,8 @@ def cmd_init(args: argparse.Namespace) -> None:
     for lens in list_of(brief, "extra_lenses", where, str, required=False):
         one_of(lens, EXTRA_LENSES, "brief.extra_lenses")
     brief.setdefault("extra_lenses", [])
-    limits = brief.setdefault("limits", {})
-    if not isinstance(limits, dict):
-        raise CctError("brief: 'limits' must be a JSON object")
-    for key in limits:
-        one_of(key, LIMIT_KEYS, "brief.limits")
+    limits = validate_limits(brief.setdefault("limits", {}), "brief")
+    brief["limits"] = limits
     if brief.get("pull_request") is not None:
         existing = need(brief, "pull_request", where, dict)
         entry = {"url": web_link(existing, "url", "brief.pull_request")}
@@ -1137,6 +1189,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     repo["base_sha"], fork, notes = run_start(repo, existing_pr=bool(brief.get("pull_request")))
     if fork != repo["base_sha"]:
         repo["pr_base_sha"] = fork  # where the pull request's whole change starts
+    started_at = now_iso(args.at)
     if run_dir.exists() and any(run_dir.iterdir()):
         raise CctError(f"{run_dir} is not empty; use a new run folder")
     for sub in ("turns", "diffs", "roles"):
@@ -1144,7 +1197,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     for name in ROLE_FILES:
         shutil.copyfile(SKILL_DIR / "references" / name, run_dir / "roles" / name)
     (run_dir / "brief.md").write_text(brief_markdown(brief), encoding="utf-8")
-    event = {"seq": 1, "ts": now_iso(args.at), "actor": "lead", "type": "brief", "data": brief}
+    event = {"seq": 1, "ts": started_at, "actor": "lead", "type": "brief", "data": brief}
     (run_dir / LEDGER).write_text(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n",
                                   encoding="utf-8")
     print(f"Run folder ready: {run_dir}")
@@ -1251,7 +1304,13 @@ def cmd_post(args: argparse.Namespace) -> None:
         owner = source.name[: -len("-next.json")]
         if owner in ("coder", "critic") and owner != args.actor:
             raise CctError(f"{source.name} is the {owner}'s turn file; post it with --actor {owner}")
-    src = sys.stdin.read() if source is None else source.read_text(encoding="utf-8")
+    if source is None:
+        src = sys.stdin.read()
+    else:
+        try:
+            src = source.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise CctError(f"cannot read {source}: {exc.strerror or exc}") from exc
     try:
         payload = json.loads(src)
     except json.JSONDecodeError as exc:
@@ -1755,7 +1814,7 @@ def cmd_show(args: argparse.Namespace) -> None:
             raise CctError(f"no item {args.item}")
         print(item_line(item))
         print(f"  State: {item['state']} (raised in {item['round']})")
-    elif args.event:
+    elif args.event is not None:
         event = next((e for e in run.events if e["seq"] == args.event), None)
         if not event:
             raise CctError(f"no event #{args.event}")
@@ -2273,9 +2332,12 @@ def timeline(run: Run, rel) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]
 def phase_bands(run: Run, rel) -> List[Dict[str, Any]]:
     events = run.events
     end = rel(events[-1]["ts"])
-    plan_end = max((rel(e["ts"]) for e in events if e.get("round") == "plan"), default=end)
+    first_build = next((e["seq"] for e in events if e["type"] in ("checkpoint", "pr")), None)
+    plan_ts = [rel(e["ts"]) for e in events
+               if e.get("round") == "plan" and (first_build is None or e["seq"] < first_build)]
     pr = next((e for e in events if e["type"] == "pr"), None)
     build_end = rel(pr["ts"]) if pr else end
+    plan_end = min(max(plan_ts), build_end) if plan_ts else (0.0 if first_build is not None else end)
     bands = [{"label": "Plan", "start": 0.0, "end": plan_end}]
     if build_end > plan_end:
         bands.append({"label": "Build", "start": plan_end, "end": build_end})
