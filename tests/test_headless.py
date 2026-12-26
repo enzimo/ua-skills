@@ -305,6 +305,168 @@ stat -c '%a' "$SSH_KEY"
                 )
                 self.assertNotEqual(proc.returncode, 0)
 
+    def test_windows_tailscale_cleans_up_ephemeral_ssh_key_before_reexec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            raw_key = tmp_path / "source_key"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(raw_key), "-q"],
+                check=True,
+            )
+            cfg_dir = tmp_path / "box-win"
+            subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "windows" / "new-config.sh"),
+                    str(cfg_dir),
+                    "--address",
+                    "192.0.2.20",
+                    "--login",
+                    "exampleuser",
+                    "--password-ref",
+                    "cmd:printf dummy",
+                    "--ssh-key-ref",
+                    f"cmd:cat '{raw_key}'",
+                    "--ssh-pubkey",
+                    str(raw_key.with_suffix(".pub")),
+                    "--tailscale-key-ref",
+                    "cmd:printf 'tskey-auth-dummy'",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            (cfg_dir / "known_hosts").write_text(
+                "192.0.2.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMypJnmwSE7hhkQADVWGRLHsEeA6BU2Sj/TxykcHxHcP\n",
+                encoding="utf-8",
+            )
+
+            stub_bin = tmp_path / "bin"
+            stub_bin.mkdir()
+            mktemp_log = tmp_path / "mktemp.log"
+            state_counter = tmp_path / "state.count"
+            real_mktemp = subprocess.run(
+                ["which", "mktemp"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            mktemp_stub = stub_bin / "mktemp"
+            mktemp_stub.write_text(
+                f"""#!/bin/bash
+out="$("{real_mktemp}" "$@")"
+printf '%s\\n' "$out" >> "{mktemp_log}"
+printf '%s\\n' "$out"
+""",
+                encoding="utf-8",
+            )
+            mktemp_stub.chmod(0o755)
+
+            ssh_stub = stub_bin / "ssh"
+            ssh_stub.write_text(
+                f"""#!/bin/bash
+cmd="${{@: -1}}"
+case "$cmd" in
+  *"-Mode state"*)
+    n=0
+    [ -f "{state_counter}" ] && n="$(cat "{state_counter}")"
+    n=$((n + 1))
+    printf '%s' "$n" > "{state_counter}"
+    if [ "$n" -le 2 ]; then
+      echo "NeedsLogin -"
+    else
+      echo "Running 100.64.0.10"
+    fi
+    ;;
+  *"-Mode key"*)
+    cat > /dev/null
+    ;;
+  *"tar -xf"*)
+    cat > /dev/null
+    ;;
+esac
+exit 0
+""",
+                encoding="utf-8",
+            )
+            ssh_stub.chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            proc = subprocess.run(
+                [str(SCRIPTS_DIR / "windows" / "tailscale.sh"), str(cfg_dir)],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            created_dirs = [
+                Path(line)
+                for line in mktemp_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertGreaterEqual(
+                len(created_dirs),
+                2,
+                "Expected load_config to materialize an SSH temp dir before and after re-exec",
+            )
+            leaked = [str(path) for path in created_dirs if path.exists()]
+            self.assertEqual(
+                leaked,
+                [],
+                f"Ephemeral SSH key directory leaked across re-exec: {leaked}",
+            )
+
+    def test_install_nixos_preserves_headless_cleanup_trap(self):
+        script_text = (SCRIPTS_DIR / "linux" / "install-nixos.sh").read_text(encoding="utf-8")
+        self.assertNotIn("trap 'rm -rf", script_text)
+        self.assertIn("_headless_mktemp_dir", script_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            raw_key = tmp_path / "source_key"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(raw_key), "-q"],
+                check=True,
+            )
+            cfg_dir = tmp_path / "box-linux"
+            subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "linux" / "new-config.sh"),
+                    str(cfg_dir),
+                    "--address",
+                    "192.0.2.20",
+                    "--login",
+                    "exampleuser",
+                    "--password-ref",
+                    "cmd:printf dummy",
+                    "--ssh-key-ref",
+                    f"cmd:cat '{raw_key}'",
+                    "--ssh-pubkey",
+                    str(raw_key.with_suffix(".pub")),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            probe = f"""
+set -euo pipefail
+. "{SCRIPTS_DIR / 'linux' / 'lib.sh'}"
+load_config "{cfg_dir}"
+_headless_mktemp_dir
+extra="$_HEADLESS_LAST_TMP"
+printf '%s\\n' "${{_HEADLESS_TEMP_DIRS[@]}}"
+"""
+            run = subprocess.run(
+                ["bash", "-c", probe],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            dirs = [Path(line) for line in run.stdout.splitlines() if line.strip()]
+            self.assertEqual(len(dirs), 2)
+            for path in dirs:
+                self.assertFalse(path.exists(), f"Temp directory was not cleaned up: {path}")
+
 
 if __name__ == "__main__":
     unittest.main()

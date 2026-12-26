@@ -61,6 +61,8 @@ server="${TAILSCALE_LOGIN_SERVER:--}"
 if [ -n "$TAILSCALE_KEY_REF" ]; then
   # The auth key comes from the store on descriptor 4, straight to the machine.
   if [ "${HEADLESS_SECRETS_WIRED-}" != 1 ]; then
+    # Clean any ephemeral SSH key dir/agent before exec replaces this shell.
+    _headless_cleanup
     export HEADLESS_SECRETS_WIRED=1
     exec "$SCRIPTS/secret-run.sh" --fd 4 "$TAILSCALE_KEY_REF" -- "$0" "$@"
   fi

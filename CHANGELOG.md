@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `crawl4ai`: instruct agents to treat empty or JavaScript-shell responses as
+  failed reads, retry late-loading pages such as public X posts with
+  `crawl4ai_crawl` and explicit `crawler_config` wait settings, and read
+  offloaded JSON results directly via `inspect_tool_result_artifact`
+  (`action="read_json"`, `json_path="results[0].markdown.raw_markdown"`, and
+  `start_char` pagination).
 - `coder-critic-team`: updated default model and fallback chains to use Claude
   Opus 5.6 (`claude-opus-5-6`) in place of Claude Fable 5.2 and Claude Opus 5.5
   (coder: Gemini 4 Neon -> Claude Opus 5.6 -> ask; critic and orchestrator:

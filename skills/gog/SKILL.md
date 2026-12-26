@@ -644,7 +644,7 @@ gog --account admin@example.com admin orgunits list --type all
   operator must set `GOG_KEYRING_PASSWORD` for the secure tool broker; the user
   cannot fix it by signing in.
 - If `secure_cli` returns `person_required`, the request carried no person;
-  treat it like `canonical_user_required` below, not as a sign-in problem.
+  treat it like `canonical_user_required` above, not as a sign-in problem.
 - If a Google API says `accessNotConfigured`, report which API must be enabled
   on the OAuth project and retry only after the user confirms it is enabled.
 - If a first-class Google action does not exist, use `gog.exec` with an argv

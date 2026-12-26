@@ -1515,6 +1515,262 @@ class CriteriaRegretTest(unittest.TestCase):
         msg = self.d.refused("post", str(self.d.run), "--actor", "coder", "--file", str(path))
         self.assertIn("unknown acceptance criterion 'A99'", msg)
 
+    def test_regression_persists_across_critic_confirmation_and_clears_when_fixed(self):
+        self.d.init(acceptance_criteria=[
+            {"id": "A1", "text": "Retries 5xx responses", "layer": "L1", "check": "pytest tests/retry"},
+        ])
+        self.d.post(5, {"type": "plan", "summary": "s", "units": [{"name": "u", "purpose": "p"}],
+                        "lenses": LENSES, "checkpoints": ["cp1", "cp2", "cp3", "cp4"]})
+        self.d.post(8, {"type": "review", "summary": "ok", "items": []})
+
+        write_lines(self.d.repo, "src/relay/retry.py", 6, "cp1")
+        commit(self.d.repo, "cp1")
+        self.d.post(12, {
+            "type": "checkpoint", "title": "cp1", "tests": {"passed": 5, "failed": 0},
+            "criteria_checks": [{"id": "A1", "passed": True, "evidence": "5/5 passed"}],
+        })
+        self.d.post(14, {"type": "review", "summary": "ok", "items": []})
+
+        write_lines(self.d.repo, "src/relay/retry.py", 6, "cp2")
+        commit(self.d.repo, "cp2")
+        self.d.post(20, {
+            "type": "checkpoint", "title": "cp2", "tests": {"passed": 4, "failed": 1},
+            "criteria_checks": [{"id": "A1", "passed": False, "evidence": "503 test failed"}],
+        })
+        # Critic confirms the same failing check in cp2: A1 must remain regressed for the coder.
+        out = self.d.post(24, {
+            "type": "review", "summary": "503 test still failing", "items": [],
+            "criteria_checks": [{"id": "A1", "passed": False, "evidence": "confirmed 503 failure"}],
+        })
+        self.assertIn("Signal: criteria_regressed", out)
+        coder_brief = (self.d.run / "turns" / "coder-brief.md").read_text()
+        self.assertIn("Regressed (fix first", coder_brief)
+        regret = cct.Run(self.d.run).criteria_regret()
+        self.assertEqual([c["id"] for c in regret["regressed"]], ["A1"])
+        self.assertEqual(regret["regressed"][0]["prev_round"], "cp1")
+        self.assertEqual(regret["unsolved_gaps"], [])
+
+        # Another failing checkpoint still keeps A1 in regressed until it passes again.
+        write_lines(self.d.repo, "src/relay/retry.py", 6, "cp3")
+        commit(self.d.repo, "cp3")
+        self.d.post(30, {
+            "type": "checkpoint", "title": "cp3", "tests": {"passed": 4, "failed": 1},
+            "criteria_checks": [{"id": "A1", "passed": False, "evidence": "still failing"}],
+        })
+        self.d.post(32, {"type": "review", "summary": "still broken", "items": []})
+        self.d.call("stats", str(self.d.run))
+        stats = json.loads((self.d.run / "stats.json").read_text())
+        self.assertEqual(stats["criteria_regret"]["regressed"], ["A1"])
+        self.assertEqual(stats["counts"]["criteria_regressed"], 1)
+
+        # Passing in cp4 clears the regression and pins A1 back in mastered.
+        write_lines(self.d.repo, "src/relay/retry.py", 6, "cp4")
+        commit(self.d.repo, "cp4")
+        out = self.d.post(40, {
+            "type": "checkpoint", "title": "cp4", "tests": {"passed": 5, "failed": 0},
+            "criteria_checks": [{"id": "A1", "passed": True, "evidence": "5/5 passed again"}],
+        })
+        self.assertNotIn("Signal: criteria_regressed", out)
+        st = json.loads(self.d.call("state", str(self.d.run), "--json"))
+        self.assertEqual(st["criteria_regret"]["regressed"], [])
+        self.assertEqual(st["criteria_regret"]["mastered"], ["A1"])
+
+
+class AuditRegressionTest(unittest.TestCase):
+    """Targeted regression tests for fix-round state, timeline phases, validation, and CLI errors."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.d = Driver(self.base)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def post_refused(self, turn, actor=None, name="lead-input.json", at_ts=None) -> str:
+        first = turn[0] if isinstance(turn, list) else turn
+        path = self.d.run / "turns" / name
+        path.write_text(json.dumps(turn))
+        argv = ["post", str(self.d.run), "--actor",
+                actor or cct.ACTOR_OF.get(first.get("type"), "lead"), "--file", str(path)]
+        if at_ts is not None:
+            argv += ["--at", at_ts]
+        return self.d.refused(*argv)
+
+    def build_to_review(self) -> None:
+        self.d.init()
+        self.d.post(5, {"type": "plan", "summary": "s", "units": [{"name": "u", "purpose": "p"}],
+                        "lenses": LENSES, "checkpoints": ["one"]})
+        self.d.post(8, {"type": "review", "summary": "s", "items": []})
+        write_lines(self.d.repo, "src/a.py", 8, "a")
+        commit(self.d.repo, "a")
+        self.d.post(20, {"type": "checkpoint", "title": "a", "final": True,
+                         "tests": {"passed": 1, "failed": 0}})
+        self.d.post(24, {"type": "review", "summary": "s", "items": []})
+        self.d.post(26, {"type": "pr", "url": "https://github.com/example-owner/relay/pull/1", "number": 1})
+        self.d.post(30, {"type": "review_result", "verdict": "needs_rework",
+                         "reviewers": ["General reviewer"],
+                         "findings": [{"severity": "blocking", "title": "Crash on None"}]})
+
+    def test_premature_finding_update_cannot_skip_fix_review_or_pr_push(self):
+        self.build_to_review()
+        self.d.post(31, {"type": "fix_request", "findings": ["F1"]})
+        write_lines(self.d.repo, "src/a.py", 2, "fix")
+        commit(self.d.repo, "fix F1")
+        self.d.post(34, {"type": "checkpoint", "title": "fix F1", "addresses": ["F1"],
+                         "tests": {"passed": 2, "failed": 0}})
+        # Lead records finding_update while fix1 is still awaiting critic review and not pushed.
+        self.d.post(35, {"type": "finding_update", "updates": [
+            {"finding": "F1", "status": "fixed", "evidence": "premature"}]})
+        self.d.post(36, {"type": "narrative", "summary": "Done."})
+        self.d.post(37, {"type": "acceptance", "criteria": [
+            {"id": f"A{n}", "status": "met", "evidence": "test"} for n in range(1, 6)]})
+        msg = self.post_refused({"type": "close", "outcome": "ready_to_merge"})
+        self.assertIn("waiting for the critic's review", msg)
+        self.assertIn("does not have the last reviewed checkpoint", msg)
+        self.assertIn("fix round 1 is still open", msg)
+
+        # Critic reviews fix1; premature finding_update must still not allow closing or block pr update.
+        self.d.post(38, {"type": "review", "summary": "looks good", "items": []})
+        self.d.post(39, {"type": "finding_update", "updates": [
+            {"finding": "F1", "status": "fixed", "evidence": "still before push"}]})
+        msg = self.post_refused({"type": "close", "outcome": "ready_to_merge"})
+        self.assertIn("does not have the last reviewed checkpoint", msg)
+        self.assertIn("fix round 1 is still open", msg)
+
+        # Coder can still post pr(update=True), then lead re-checks F1 and closes ready_to_merge.
+        self.d.post(40, {"type": "pr", "url": "https://github.com/example-owner/relay/pull/1",
+                         "update": True})
+        msg = self.post_refused({"type": "close", "outcome": "ready_to_merge"})
+        self.assertIn("fix round 1 is still open", msg)
+        self.d.post(41, {"type": "finding_update", "updates": [
+            {"finding": "F1", "status": "fixed", "evidence": "verified at pushed PR head"}]})
+        self.d.post(42, {"type": "close", "outcome": "ready_to_merge"})
+
+    def test_fix_round_settled_before_any_fix_checkpoint_can_still_close(self):
+        self.build_to_review()
+        self.d.post(31, {"type": "fix_request", "findings": ["F1"]})
+        self.d.post(32, {"type": "finding_update", "updates": [
+            {"finding": "F1", "status": "accepted_risk", "note": "User accepted risk before coding."}]})
+        self.d.post(33, {"type": "narrative", "summary": "Done."})
+        self.d.post(34, {"type": "acceptance", "criteria": [
+            {"id": f"A{n}", "status": "met", "evidence": "test"} for n in range(1, 6)]})
+        self.d.post(35, {"type": "close", "outcome": "ready_to_merge"})
+
+    def test_late_ruling_on_plan_critique_preserves_timeline_phase_bands(self):
+        self.d.init()
+        self.d.post(5, {"type": "plan", "summary": "s", "units": [{"name": "u", "purpose": "p"}],
+                        "lenses": LENSES, "checkpoints": ["cp1"]})
+        self.d.post(8, {"type": "review", "summary": "s",
+                        "items": [item("modularity", "consider", "Split it")]})
+        self.d.post(9, {"type": "response", "decisions": [
+            {"item": "C01", "decision": "reject", "rationale": "Keep one module."}]})
+        self.d.post(10, {"type": "rebuttal", "positions": [{"item": "C01", "position": "withdraw"}]})
+        write_lines(self.d.repo, "src/a.py", 8, "cp1")
+        commit(self.d.repo, "cp1")
+        self.d.post(25, {"type": "checkpoint", "title": "cp1", "final": True,
+                         "tests": {"passed": 1, "failed": 0}})
+        self.d.post(30, {"type": "review", "summary": "s", "items": []})
+        self.d.post(35, {"type": "pr", "url": "https://github.com/example-owner/relay/pull/1", "number": 1})
+        # Rule on the root plan critique C01 AFTER the PR turn.
+        self.d.post(45, {"type": "intervention", "reason": "loop", "summary": "Keep one module.",
+                         "rulings": [{"item": "C01", "decision": "reject", "rationale": "Settled."}]})
+        self.d.post(50, {"type": "review_result", "verdict": "approve",
+                         "reviewers": ["General reviewer"], "findings": []})
+        self.d.call("stats", str(self.d.run))
+        stats = json.loads((self.d.run / "stats.json").read_text())
+        self.assertEqual(stats["timeline"]["phases"], [
+            {"label": "Plan", "start": 0.0, "end": 10.0},
+            {"label": "Build", "start": 10.0, "end": 35.0},
+            {"label": "Review", "start": 35.0, "end": 50.0},
+        ])
+        self.assertIn("Timeline", render.render(stats, "page"))
+
+    def test_init_validates_limits_criteria_and_missing_files_cleanly(self):
+        # Missing brief file returns exit 2 with Refused instead of traceback.
+        msg = self.d.refused("init", str(self.d.run), "--brief", str(self.base / "missing.json"))
+        self.assertIn("cannot read", msg)
+
+        # Invalid brief.limits values are refused before creating the run folder.
+        for bad_limits in ({"stall_minutes": "bad"}, {"max_checkpoints": 0},
+                           {"fix_rounds": -1}, {"fix_rounds": True},
+                           {"stall_minutes": float("nan")}):
+            with self.subTest(limits=bad_limits):
+                path = self.d.brief_file(limits=bad_limits)
+                msg = self.d.refused("init", str(self.d.run), "--brief", str(path))
+                self.assertIn("must be a positive number", msg)
+                self.assertFalse(self.d.run.exists())
+
+        # Duplicate, non-string, or empty acceptance criteria are refused.
+        for bad_criteria, expected in (
+            ([{"id": "A1", "text": "x"}, {"id": "A1", "text": "y"}], "duplicate acceptance criterion id 'A1'"),
+            ([{"id": "A2", "text": "x"}, "second criterion"], "duplicate acceptance criterion id 'A2'"),
+            ([{"id": 1, "text": "x"}], "must be a str"),
+            ([""], "non-empty string"),
+        ):
+            with self.subTest(criteria=bad_criteria):
+                path = self.d.brief_file(acceptance_criteria=bad_criteria)
+                msg = self.d.refused("init", str(self.d.run), "--brief", str(path))
+                self.assertIn(expected, msg)
+                self.assertFalse(self.d.run.exists())
+
+        # Invalid --at timestamp is refused before creating the run folder.
+        path = self.d.brief_file()
+        msg = self.d.refused("init", str(self.d.run), "--brief", str(path), "--at", "not-a-date")
+        self.assertIn("invalid timestamp", msg)
+        self.assertFalse(self.d.run.exists())
+
+    def test_turn_validation_and_cli_error_edges(self):
+        self.d.init()
+        # Missing turn file and invalid --at on post return exit 2 cleanly.
+        msg = self.d.refused("post", str(self.d.run), "--actor", "lead",
+                             "--file", str(self.base / "no-such-turn.json"))
+        self.assertIn("cannot read", msg)
+        msg = self.post_refused({"type": "note", "text": "hello"}, at_ts="yesterday")
+        self.assertIn("invalid timestamp", msg)
+
+        # show --event 0 refuses with no event #0 instead of listing items.
+        msg = self.d.refused("show", str(self.d.run), "--event", "0")
+        self.assertIn("no event #0", msg)
+
+        # Non-string argument on withdraw rebuttal is refused.
+        self.d.post(5, {"type": "plan", "summary": "s", "units": [{"name": "u", "purpose": "p"}],
+                        "lenses": LENSES, "checkpoints": ["one"]})
+        self.d.post(8, {"type": "review", "summary": "s",
+                        "items": [item("intent", "consider", "x")]})
+        self.d.post(9, {"type": "response", "decisions": [
+            {"item": "C01", "decision": "reject", "rationale": "no"}]})
+        msg = self.post_refused({"type": "rebuttal", "positions": [
+            {"item": "C01", "position": "withdraw", "argument": 123}]})
+        self.assertIn("must be a string", msg)
+        self.d.post(10, {"type": "rebuttal", "positions": [{"item": "C01", "position": "withdraw"}]})
+
+        # Negative checkpoint test counts and non-string command are refused.
+        write_lines(self.d.repo, "src/a.py", 5, "a")
+        commit(self.d.repo, "a")
+        msg = self.post_refused({"type": "checkpoint", "title": "a", "final": True,
+                                 "tests": {"passed": -1, "failed": 0}})
+        self.assertIn("must be non-negative", msg)
+        msg = self.post_refused({"type": "checkpoint", "title": "a", "final": True,
+                                 "tests": {"passed": 1, "failed": 0, "command": 42}})
+        self.assertIn("must be a string", msg)
+        self.d.post(20, {"type": "checkpoint", "title": "a", "final": True,
+                         "tests": {"passed": 1, "failed": 0}})
+        self.d.post(22, {"type": "review", "summary": "s", "items": []})
+
+        # Non-http PR URL and non-boolean draft are refused.
+        msg = self.post_refused({"type": "pr", "url": "javascript:alert(1)"})
+        self.assertIn("http(s) link", msg)
+        msg = self.post_refused({"type": "pr", "url": "https://github.com/example-owner/relay/pull/1",
+                                 "draft": "false"})
+        self.assertIn("must be true or false", msg)
+
+        # Corrupt non-object line in ledger.jsonl raises CctError cleanly.
+        with open(self.d.run / "ledger.jsonl", "a", encoding="utf-8") as fh:
+            fh.write("[]\n")
+        msg = self.d.refused("state", str(self.d.run))
+        self.assertIn("is corrupt", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

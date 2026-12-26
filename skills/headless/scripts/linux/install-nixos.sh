@@ -138,8 +138,8 @@ lock=(flake lock)
 
 # The account's password carries over: its hash goes to the new system in a
 # root-only file (system.nix reads it when it first makes the account).
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+_headless_mktemp_dir
+tmp="$_HEADLESS_LAST_TMP"
 mkdir -p "$tmp/extra/var/lib/headless"
 chmod 0700 "$tmp/extra/var/lib/headless"
 ( umask 077; as_root "getent shadow '$LOGIN'" | cut -d: -f2 > "$tmp/extra/var/lib/headless/password-hash" ) \

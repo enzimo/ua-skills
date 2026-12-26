@@ -65,18 +65,22 @@ def main(argv: list[str]) -> int:
 
     source_path = Path(args.source)
     is_url = "://" in args.source
-    if not is_url and not source_path.exists():
-        print(f"Input does not exist: {source_path}", file=sys.stderr)
-        return 2
-
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
+    if not is_url:
+        if not source_path.exists():
+            print(f"Input does not exist: {source_path}", file=sys.stderr)
+            return 2
+        if source_path.is_dir():
+            print(f"Input is a directory, expected a file: {source_path}", file=sys.stderr)
+            return 2
 
     try:
         command = build_command(args)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 127
+
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
 
     result = subprocess.run(command, check=False)
     if result.returncode != 0:

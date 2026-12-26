@@ -163,7 +163,9 @@ available and broker policy allows it.
 - Start with `bw --help`, `bw status`, and command-specific `--help` when
   command shape or auth state is unclear.
 - Prefer JSON-producing commands for agent work, such as `bw list items` and
-  `bw get item <id-or-name>`.
+  `bw get item <id-or-name>`, and project the JSON to non-secret metadata
+  fields (for example with `jq`) before printing so passwords, TOTP seeds,
+  notes, and custom-field values stay out of stdout, logs, and agent context.
 - Use `--session <value>` only in a trusted local shell. Do not place session
   keys in prompts, task notes, code, tests, or committed files.
 - Use `BW_SESSION_FILE` or broker-owned secret files for runtime wiring when
@@ -175,13 +177,15 @@ available and broker policy allows it.
   secrets, item JSON containing secret fields, or command transcripts that
   include secret values.
 
-Useful local checks:
+Useful local checks (filter item JSON to metadata so secrets are not printed):
 
 ```bash
 bw --version
 bw status
-bw list items --search github
-bw get item ITEM_ID_OR_NAME
+bw list items --search github \
+  | jq '[.[] | {id, name, type, folderId, username: .login.username, uris: [.login.uris[]?.uri]}]'
+bw get item ITEM_ID_OR_NAME \
+  | jq '{id, name, type, folderId, username: .login.username, uris: [.login.uris[]?.uri], fieldNames: [.fields[]?.name]}'
 bw sync
 ```
 
