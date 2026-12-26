@@ -97,15 +97,22 @@ npm test 2>&1 | grep 'DEBUG git init'
 
 ## Finding Which Test Causes Pollution
 
-If something appears during tests but you don't know which test:
+If an unexpected file or state change appears during tests and the polluting test is unknown, bisect the test suite:
 
-Use the bisection script `find-polluter.sh` in this directory:
+1. Start from a clean working tree (confirm the polluting artifact, such as a stray `.git` directory or temp file, is absent).
+2. Run test files one by one (or bisect the list in halves), checking for the polluting artifact after each run:
 
 ```bash
-./find-polluter.sh '.git' 'src/**/*.test.ts'
+for test_file in src/**/*.test.ts; do
+  npx vitest run "$test_file" >/dev/null 2>&1 || true
+  if [ -e .git ]; then
+    echo "Polluter found: $test_file"
+    break
+  fi
+done
 ```
 
-Runs tests one-by-one, stops at first polluter. See script for usage.
+Adapt the test runner command, glob, and artifact path to the project, and stop at the first test file that creates the artifact.
 
 ## Real Example: Empty projectDir
 
