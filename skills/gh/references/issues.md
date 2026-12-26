@@ -63,10 +63,12 @@ secure_cli(
 )
 ```
 
-If GraphQL reports missing permissions, stop and ask the user to refresh broker
-GitHub auth through the credential collection form with scopes that can write to
-the repository. Do not ask for a token in chat. Do not fall back to shell
-`gh issue close` when shell access is blocked by policy.
+If GraphQL reports missing permissions, stop and refresh broker GitHub auth
+with scopes that can write to the repository: TeamLead calls `set_up_tools`
+for `cli:github` (naming the required scopes in `purpose`), or the person
+re-links with `/link cli:github` or `/link cli:github token`. Do not ask for a
+token in chat. Do not fall back to shell `gh issue close` when shell access is
+blocked by policy.
 
 ## Direct gh Issue Closure
 

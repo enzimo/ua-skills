@@ -26,9 +26,11 @@ loops.
 
 - Project read commands need token scope `read:project`; project mutations may
   need broader project scopes. If a read command reports missing
-  `read:project`, ask the user to refresh auth through the credential
-  collection form with `read:project`; use `gh auth refresh -s read:project`
-  only when direct authenticated shell access is available.
+  `read:project`, refresh broker GitHub auth with `read:project` (TeamLead
+  calls `set_up_tools` for `cli:github` with `read:project` in `purpose`, or
+  the person runs `/link cli:github` / `/link cli:github token`); use
+  `gh auth refresh -s read:project` only when direct authenticated shell access
+  is available.
 - Use `--format json`, not `--json`, with `gh project ...`.
 - For agent runtimes on `gh 2.92.0`, use `gh project item-list --query` for
   assigned-task discovery.
@@ -67,9 +69,10 @@ secure_cli(
 ```
 
 If `read:project` is absent or GraphQL returns a project-scope error, stop and
-ask the user to refresh broker GitHub auth through the credential collection
-form with `read:project`. Do not ask for a token in chat. Do not keep trying
-REST project endpoints.
+refresh broker GitHub auth with `read:project` (TeamLead calls `set_up_tools`
+for `cli:github` with `read:project` in `purpose`, or the person runs
+`/link cli:github` / `/link cli:github token`). Do not ask for a token in chat.
+Do not keep trying REST project endpoints.
 
 Discover the signed-in login and org owners:
 
@@ -188,11 +191,11 @@ gh project item-list "$PROJECT_NUMBER" --owner "$OWNER" \
     .items[]
     | {
         title,
-        status: (.status.name // .status // ""),
+        status: (if (.status | type) == "object" then .status.name else .status end // ""),
         type: (.content.type // .type // ""),
-        assignees: ([.content.assignees[]?.login] + [.assignees[]?.login] | unique),
-        repo: (.content.repository.nameWithOwner // .content.repository // ""),
-        number: (.content.number // null),
+        assignees: ([(.content.assignees // [])[], (.assignees // [])[] | if type == "object" then .login else . end | select(. != null)] | unique),
+        repo: (if (.content.repository | type) == "object" then .content.repository.nameWithOwner else (.content.repository // .repository) end // ""),
+        number: (.content.number // .number // null),
         url: (.content.url // .url // "")
       }
   '
@@ -221,9 +224,9 @@ gh project item-list "$PROJECT_NUMBER" --owner "$OWNER" \
     .items[]
     | {
         title,
-        status: (.status.name // .status // ""),
+        status: (if (.status | type) == "object" then .status.name else .status end // ""),
         type: (.content.type // .type // ""),
-        assignees: ([.content.assignees[]?.login] + [.assignees[]?.login] | unique),
+        assignees: ([(.content.assignees // [])[], (.assignees // [])[] | if type == "object" then .login else . end | select(. != null)] | unique),
         url: (.content.url // .url // "")
       }
   '
@@ -252,9 +255,9 @@ done | while IFS="$(printf '\t')" read -r OWNER PROJECT_NUMBER PROJECT_TITLE PRO
       .items[]
       | {
           title,
-          status: (.status.name // .status // ""),
+          status: (if (.status | type) == "object" then .status.name else .status end // ""),
           type: (.content.type // .type // ""),
-          assignees: ([.content.assignees[]?.login] + [.assignees[]?.login] | unique),
+          assignees: ([(.content.assignees // [])[], (.assignees // [])[] | if type == "object" then .login else . end | select(. != null)] | unique),
           url: (.content.url // .url // "")
         }
     '
@@ -279,10 +282,10 @@ gh project item-list "$PROJECT_NUMBER" --owner "$OWNER" \
     .items[]
     | {
         title,
-        status: (.status.name // .status // ""),
+        status: (if (.status | type) == "object" then .status.name else .status end // ""),
         type: (.content.type // .type // ""),
-        repo: (.content.repository.nameWithOwner // .content.repository // ""),
-        number: (.content.number // null),
+        repo: (if (.content.repository | type) == "object" then .content.repository.nameWithOwner else (.content.repository // .repository) end // ""),
+        number: (.content.number // .number // null),
         url: (.content.url // .url // "")
       }
   '
@@ -301,15 +304,16 @@ gh project item-list "$PROJECT_NUMBER" --owner "$OWNER" --limit 200 --format jso
   | jq --arg login "$AGENT_LOGIN" '
       .items[]
       | . as $item
-      | ($item.status.name // $item.status // "") as $status
+      | (if ($item.status | type) == "object" then $item.status.name else $item.status end // "") as $status
+      | ([($item.content.assignees // [])[], ($item.assignees // [])[] | if type == "object" then .login else . end | select(. != null)] | unique) as $assignees
       | select(($status | ascii_downcase) != "done")
-      | select(([$item.content.assignees[]?.login] | index($login)) != null)
+      | select(($assignees | index($login)) != null)
       | {
           title,
           status: $status,
           type: ($item.content.type // $item.type // ""),
-          repo: ($item.content.repository.nameWithOwner // $item.content.repository // ""),
-          number: ($item.content.number // null),
+          repo: (if ($item.content.repository | type) == "object" then $item.content.repository.nameWithOwner else ($item.content.repository // $item.repository) end // ""),
+          number: ($item.content.number // $item.number // null),
           url: ($item.content.url // $item.url // "")
         }
     '
@@ -381,10 +385,10 @@ gh project item-list 1 --owner my-org --limit 200 --format json --jq '
   | {
       id,
       title,
-      type: .content.type,
-      repo: .content.repository,
-      status: (.status.name // ""),
-      url: .content.url
+      type: (.content.type // .type // ""),
+      repo: (if (.content.repository | type) == "object" then .content.repository.nameWithOwner else (.content.repository // .repository) end // ""),
+      status: (if (.status | type) == "object" then .status.name else .status end // ""),
+      url: (.content.url // .url // "")
     }
 '
 ```

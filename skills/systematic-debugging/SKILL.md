@@ -137,7 +137,7 @@ Before claiming a bug is fixed:
 
 - [ ] Root cause identified and documented
 - [ ] Hypothesis formed and tested
-- [ ] Fix addresses root cause, not symptoms (see `root-cause-tracing.md`)
+- [ ] Fix addresses root cause, not symptoms (see [root-cause-tracing.md](root-cause-tracing.md))
 - [ ] Failing test created that reproduces bug
 - [ ] Test now passes with fix
 - [ ] Full test suite passes
@@ -153,7 +153,3 @@ Signs you're doing it right:
 - You can explain WHY the bug occurred
 - Similar bugs don't recur
 - Code is better after the fix, not just "working"
-
-## Integration with Other Skills
-
-- **testing-patterns**: Create test that reproduces the bug before fixing
