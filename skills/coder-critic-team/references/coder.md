@@ -24,6 +24,8 @@ Explore the checkout first (conventions, helpers, tests,
   windows between writes/sends, restart/takeover rebinds, and
   late/duplicate/out-of-order messages in `failure_handling`/`concurrency` with
   planned tests;
+- `[iff the change meets a trigger in protocol.md's Trigger checks]` how each
+  named check is met;
 - tests per criterion and proposed checkpoints.
 
 Prefer the smallest design reusing existing code; write no code until plan

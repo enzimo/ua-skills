@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `coder-critic-team`: the shared protocol has four Trigger checks (database
+  lock order and snapshots, tests that prove a guard or wiring call, owner and
+  credential fallbacks, interface focus and request races) that apply only when
+  a change meets their trigger. The lead starts the brief's test commands once
+  before `cct.py init`, and a review recorded in Critic Observer is linked by
+  run ID.
 - `crawl4ai`: instruct agents to treat empty or JavaScript-shell responses as
   failed reads, retry late-loading pages such as public X posts with
   `crawl4ai_crawl` and explicit `crawler_config` wait settings, and read
