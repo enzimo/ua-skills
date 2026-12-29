@@ -90,6 +90,41 @@ reviews through the same lenses. Use these identifiers:
 The brief may add `data_integrity`, `compatibility` or `operability` when the
 change touches persisted data, existing clients or deployment.
 
+### Trigger checks
+
+Each entry applies only when the change meets its trigger. The coder plans for
+it, under the lens it belongs to; the critic checks it in the code and tests.
+Say nothing about entries that do not apply.
+
+- `[iff changing table setup, lock order, or a write or read of several
+  statements in a database that more than one connection uses]` Every store
+  and command that opens these tables takes locks and runs setup in one order.
+  A write that needs a parent row checks it inside the same transaction. Reads
+  that must agree share one snapshot. Engine settings the change relies on are
+  set, not assumed. If setup or lock order changed, a test opens the affected
+  stores at the same time on the real engine.
+- `[iff a new test is the only proof of a security, privacy or redaction guard,
+  escaping/validation rule, or startup/wiring call]` The test goes in through
+  the real caller (startup loop, route, launcher, browser event), covers the
+  working path without setting the wired value itself, uses data a missing guard
+  would get wrong, and starts capturing before the call. The coder sees it fail
+  once with the guard removed, then restores the guard; the critic, who never
+  edits, traces which assertion would fail.
+- `[iff changing how records are filtered, redacted or shared by owner or
+  scope, or which credential is used]` Values that are empty after cleaning
+  (blank, control characters) count as missing. A missing value or failed
+  lookup refuses or gives the most private result, never a wider scope or
+  another key. Every route, command and export of the record applies the same
+  scope. After a filter is loosened, or for a redaction, check each returned
+  or stored field, author and metadata included.
+- `[iff changing interface code that loads data asynchronously, re-renders on
+  updates, or opens, closes or removes a control that can hold focus]` An
+  older or cancelled request neither overwrites newer state nor still writes.
+  Collapsing, reopening and signing out reset view state. Focus moves to a
+  visible control after a close, removal or re-render. Keyboard and pointer
+  agree on what is open. Errors show inside an open dialog, and live regions
+  change only when their text does.
+
 ## Severity and confidence
 
 Use the scale the project review uses, so critiques and review findings compare:

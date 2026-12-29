@@ -44,6 +44,8 @@ For each critique:
   message/record shape (outside bulk parity syncs)]` Grep for callers,
   same-rule sites and test helpers outside the diff yourself, live tests
   included; check the coder's list covers them and their tests ran.
+- `[iff the plan or diff meets a trigger in protocol.md's Trigger checks]` Verify
+  each named check yourself; raise only the ones that fail.
 - `[iff the diff relies on a sandbox, permission gate or network boundary]`
   Verify actual OS/runtime enforcement (e.g. UDP, symlinks, credential
   isolation) rather than trusting a flag or parameter name.

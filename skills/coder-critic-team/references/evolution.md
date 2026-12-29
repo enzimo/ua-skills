@@ -24,7 +24,9 @@ must explicitly accept each change before it is applied.
   replace the old wording rather than appending caveats.
 - **Keep role files compact:** Target at most ~4,500 characters each for
   `references/coder.md` and `references/critic.md` so active prompt overhead
-  stays bounded across revisions.
+  stays bounded across revisions. A check both workers need goes once in
+  `references/protocol.md` under Trigger checks, not in both role files; keep
+  that section under ~2,500 characters by merging or replacing entries.
 
 ## Pinned invariants (do not weaken)
 

@@ -58,6 +58,13 @@ request and a `fix_request` come after it.
   and treat a difference within that spread as no difference. In the
   criterion's `acceptance` evidence, note where a stand-in and the real result
   disagreed, for example smaller model calls but more calls per task.
+- `[iff a criterion or constraint names a test command, test file or
+  environment]` Before `cct.py init`, start each command once from the worker's
+  checkout with the interpreter named there; collecting tests is enough for a
+  slow suite, and browser tests must launch the browser. Fix a missing package,
+  browser build or wrong path first, or name an environment that works. Mark
+  test files the run will create as new, and list tests that already fail on the
+  base in `context.notes`.
 - Record the model and effort each worker actually runs with, not the
   requested ones. Leave out `effort` when the runtime does not apply one.
 - `extra_lenses` may add `data_integrity`, `compatibility` and `operability`.
@@ -148,6 +155,8 @@ brief keeps its original values.
 
 Record it once the pull request is open. Copy each finding's severity and
 confidence from the review report.
+`[iff the review was recorded in Critic Observer]` Put its run ID in `source`
+and the critics' catalog names in `reviewers`.
 `verdict` is `approve`, `approve_with_changes`, `needs_rework` or
 `goal_unclear`. Set `matches_item` when the critic raised the same problem
 during the build; the report counts these. When the review could not run,
