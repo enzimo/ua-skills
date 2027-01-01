@@ -24,11 +24,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stratified within cases overall, non-overlapping range verdicts for tokens and
   seconds, opt-in `--allow-scripts` check scripts with clean environment and
   process-group cleanup, and missing-run/asymmetry warnings), `quick_validate.py`
-  validation of `evals/cases.json` (Markdown links that leave the skill folder
-  are refused; copy the file into the skill instead), `evals/` exclusion from
-  `package_skill.py` and `scripts/build_release.py` archives, concise workflow
-  guidance in `SKILL.md`, and detailed format/isolation/trigger-check guidance
-  in `references/evaluations.md`.
+  validation of `evals/cases.json`, `evals/` exclusion from `package_skill.py`
+  and `scripts/build_release.py` archives, concise workflow guidance in
+  `SKILL.md`, and detailed format/isolation/trigger-check guidance in
+  `references/evaluations.md`. `quick_validate.py` now refuses any skill in
+  which a `.md` file is a symbolic link to a file outside the skill folder;
+  copy the file into the skill instead.
 - `single-page-site`: added `evals/cases.json` with three evaluation cases,
   input files, and read-only check scripts for trial runs.
 
