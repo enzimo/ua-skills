@@ -168,6 +168,13 @@ def validate_stats(s: Any) -> None:
             _get(c, key, path, str)
         _get(c, "status", path, str, allowed=list(CRITERION_MARKS))
         _get(c, "evidence", path, str, required=False)
+    plans = _get(s, "competing_plans", "stats", dict, required=False) or {}
+    _get(plans, "skipped", "competing_plans", str, required=False)
+    if "chosen" in plans:
+        for key in ("usual", "chosen"):
+            _get(plans, key, "competing_plans", str)
+        _get(plans, "minutes", "competing_plans", "num")
+        _objs(plans, "gains", "competing_plans")
     counts = _get(s, "counts", "stats", dict)
     for key in ("critic_turns", "reviews", "rebuttals", "checkpoints", "interventions"):
         _get(counts, key, "counts", int)
@@ -297,6 +304,11 @@ def _check_tests(t: Optional[Dict[str, Any]], path: str) -> None:
         return
     _get(t, "passed", path, int)
     _get(t, "failed", path, int)
+    known = _get(t, "known_failures", path, list, required=False) or []
+    for n, entry in enumerate(known):
+        if not isinstance(entry, dict):
+            raise StatsError(f"{path}.known_failures[{n}] must be an object")
+        _get(entry, "test", f"{path}.known_failures[{n}]", str)
 
 
 KINDS = ("source", "tests", "docs", "other")
@@ -590,7 +602,9 @@ def tests_text(t: Optional[Dict[str, Any]]) -> str:
         return ""
     if "not_run" in t:
         return f"tests not run ({t['not_run']})"
-    return f"{t['passed']} passed, {t['failed']} failed"
+    known = len(t.get("known_failures") or [])
+    return (f"{t['passed']} passed, {t['failed']} failed"
+            + (f" ({known} also without the change)" if known else ""))
 
 
 def critique_li(item: Dict[str, Any], compact: bool = False) -> str:
@@ -917,6 +931,16 @@ def footer(s: Dict[str, Any], compact: bool = False) -> str:
              "Times are the gaps between recorded turns."]
     if tests and "not_run" not in tests:
         parts.append(e(f"Test counts are the coder's last reported run: {tests_text(tests)}."))
+    plans = s.get("competing_plans") or {}
+    if "chosen" in plans:
+        gains = plans["gains"]
+        held = sum(1 for g in gains if g.get("held"))
+        which = "usual" if plans["chosen"] == plans["usual"] else "other"
+        parts.append(e(f"Two plans were compared before the run ({plans['minutes']:g} min, not in "
+                       f"the times above): the {which} one was chosen, and the other plan gave "
+                       f"{plural(len(gains), 'gain')}, {held} held."))
+    elif plans.get("skipped"):
+        parts.append(e(f"Drawn for competing plans, but skipped: {plans['skipped']}."))
     if compact:
         parts.append("This is the compact view: long texts are shortened. The page version "
                      "has every critique, decision and finding in full.")

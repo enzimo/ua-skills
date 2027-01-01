@@ -22,11 +22,17 @@ must explicitly accept each change before it is applied.
   trigger extra edits or writes.
 - **Replace superseded rules completely:** When a rule changes, remove or
   replace the old wording rather than appending caveats.
-- **Keep role files compact:** Target at most ~4,500 characters each for
-  `references/coder.md` and `references/critic.md` so active prompt overhead
-  stays bounded across revisions. A check both workers need goes once in
-  `references/protocol.md` under Trigger checks, not in both role files; keep
-  that section under ~2,500 characters by merging or replacing entries.
+- **Code before prose:** Before adding a rule, ask whether `cct.py` can refuse
+  or signal the mistake, or whether a test, type, linter or hook in the target
+  repository can. If so, propose that instead. Write a prose rule only for what
+  needs judgment.
+- **Keep role files compact:** `references/coder.md` and `references/critic.md`
+  hold at most 4,500 characters each, so active prompt overhead stays bounded
+  across revisions. A check both workers need goes once in
+  `references/protocol.md` under Trigger checks, not in both role files; that
+  section holds at most 2,500 characters. Make room by merging, replacing or
+  removing entries. `quick_validate.py` enforces the `<!-- max-chars: N -->`
+  line under each of these headings; do not raise a limit to fit a rule.
 
 ## Pinned invariants (do not weaken)
 
@@ -58,6 +64,10 @@ When `critic-observer` reports `runs_since_tune >= 10` for `coder-critic-team`
    - **Mastered (pinned):** invariants performing cleanly that edits must not
      disturb.
    Never re-propose an entry verbatim from the Rejection Ledger.
+   Also run `cct.py experiment` on the folders that hold the runs and tell the
+   user its verdict on competing plans. Once it is no longer `too early` or
+   `undecided`, propose what it says. Do not change the trial's share or rule
+   before then, and leave its drawn runs out of the slices for other edits.
 3. **Assemble Fix + Guard slices:** Pick 3–5 recent runs illustrating the target
    failure mode (**fix slice**) and 5–10 stratified earlier successful runs
    (**guard slice** across repos and change types) so fixes do not cause
@@ -67,6 +77,17 @@ When `critic-observer` reports `runs_since_tune >= 10` for `coder-critic-team`
    with Gemini 4 Neon, both on `high`), evaluate both against the Fix + Guard
    slice, and contrast winner (`m+`) vs. loser (`m-`) to verify why the winner
    avoids over-triggering.
+   - **Score blind:** Label the incumbent and the candidates with neutral
+     letters in random order, and remove model names and the reasons for each
+     edit. The evaluator must not have written any of them. Keep the key
+     yourself until the scores are in.
+   - **Say what a score is:** Record in `gate_result` whether each score comes
+     from a replayed run or from a judge reading a past run against a rubric. A
+     judged score supports a proposal; it is not a measured improvement.
+   - **Try deletions too:** In each session, also propose removing one or two
+     rules, chosen from those no recent run needed. Leave the pinned invariants
+     out. For each, find the case that justified the rule (`git log -S`, the
+     changelog, earlier tune records) and add it to the slice.
 5. **Gate (Soft-HURT + `[iff]` repair):** Run the Soft-HURT gate
    (`critic-observer gate` or MCP `evaluate_soft_hurt_gate`):
    - Admit a candidate only when net gain strictly exceeds induced hurt
@@ -75,6 +96,13 @@ When `critic-observer` reports `runs_since_tune >= 10` for `coder-critic-team`
    - If the winner fails only because of 1–3 isolated regressions, run at most
      one narrowing pass wrapping the new rule in a tighter `[iff <trigger>]`
      precondition and re-score.
+   - Judge a deletion on harm alone, because removing a rule that does nothing
+     gains nothing and `gain > hurt` would always refuse it. Admit it when no
+     case in the slices gets worse, the one that justified the rule included.
+     Use the gate's hurt figures and ignore its promote decision.
+   - Keep a rule that fires rarely but prevented harm when it did. Only a rule
+     whose trigger came up and changed nothing counts as doing nothing. When its
+     trigger never came up and its case cannot be replayed, leave it and say so.
 6. **Interactive user approval (required):** Present the winning diff, the
    Fix/Guard evidence, the Soft-HURT gate output, and any `[iff]` narrowing to
    the user. Apply **only** the edits the user explicitly accepts.

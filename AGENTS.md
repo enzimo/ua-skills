@@ -128,6 +128,19 @@ paired-regret tracking (`criteria_checks`, `criteria_regressed`,
 (`references/evolution.md`) consistent across `SKILL.md`,
 `references/runtimes.md`, `references/lead-turns.md`, `references/protocol.md`,
 and `scripts/cct.py`.
+Keep `cct.py` refusing work that only claims to be ready: a blocking critique
+without a location or evidence, and a final or fix-round checkpoint or a
+`ready_to_merge` close with new test failures, no passing test (unless the lead
+waived it), a failing deterministic check or a regressed criterion. Only
+`cct.py verify` writes a verify turn. Keep one coder and one critic per run; two
+builds of the same change or two critics per checkpoint are not used. Two
+independent plans before `init` (`references/alternatives.md`) are a trial:
+`cct.py init` draws 10% of the runs that open a new pull request, and otherwise
+only the person's request starts them. Keep the draw repeatable, the share and
+the decision rule fixed while the trial runs, and the script and that file in
+step. Keep
+the `<!-- max-chars: N -->` limits in its role files and Trigger checks, which
+`quick_validate.py` enforces.
 The catalog's `markitdown` skill complements the Universal Agents bundled local
 AnyDoc skill by owning broader formats, URLs, plugins, and OCR-related
 workflows; do not blur that converter boundary with a silent fallback.

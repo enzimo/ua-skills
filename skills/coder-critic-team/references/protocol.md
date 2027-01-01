@@ -17,8 +17,10 @@ also has its own role file next to this one.
 - **Coder.** Writes every line that goes into the pull request. Plans first,
   then builds in checkpoints. Has the final say on every critique except a
   maintained blocking one.
-- **Critic.** Reads, never writes. Reviews the plan and each checkpoint
-  through the lenses below and says what should change and why.
+- **Critic.** Reads the checkout and never changes it. Reviews the plan and
+  each checkpoint through the lenses below and says what should change and why.
+  May copy the checkout to a temporary folder to write and run a probe there,
+  and deletes the copy afterwards.
 
 The lead is the only one who runs `cct.py`. It writes each worker's turn brief
 to `turns/<role>-brief.md` in the run folder and hands the worker a short
@@ -92,6 +94,8 @@ change touches persisted data, existing clients or deployment.
 
 ### Trigger checks
 
+<!-- max-chars: 2500 -->
+
 Each entry applies only when the change meets its trigger. The coder plans for
 it, under the lens it belongs to; the critic checks it in the code and tests.
 Say nothing about entries that do not apply.
@@ -134,6 +138,20 @@ Use the scale the project review uses, so critiques and review findings compare:
 - `consider`: an improvement worth weighing.
 
 Confidence is `verified` (seen in code, tests or a run), `likely` or `possible`.
+
+A `blocking` critique says where the problem is and gives one of these in
+`detail`:
+
+- a failing test or probe, with its command and output;
+- a path traced from a real caller, input or state to the failure;
+- the line of the brief or of a contract the change breaks.
+
+In the `security` (privacy included), `concurrency`, `data_integrity` and
+`compatibility` lenses, a probe often cannot settle the matter. There a
+`likely` or `possible` critique may block without one of these when `detail`
+names the check that would settle it. Anything else is `should_fix`. `cct.py`
+refuses a blocking critique without `where` or `detail`, and one on a
+checkpoint that is only `possible` outside those four lenses.
 
 ## Turn files
 
@@ -178,7 +196,7 @@ Plain strings everywhere; no Markdown tables. Item and finding IDs (`C01`,
       "confidence": "likely",
       "title": "A slow acknowledgement can cause a second delivery",
       "where": "plan: schedule_retry()",
-      "detail": "A receiver that processes the event but answers after the timeout is retried.",
+      "detail": "schedule_retry() treats a timeout as a failure, so a receiver that processed the event but answered late gets it again. Breaks A3.",
       "suggestion": "Send an idempotency key and keep it across attempts."
     }
   ],
@@ -258,6 +276,22 @@ diff for the critic. Report the test counts from the actual run, or
 never for undoing an accepted critique or a lead ruling (those are final; raise
 any conflict to the lead).
 
+`[iff a failing test also fails without the change]` Name it in `tests`, one
+entry for each failed test, with how you saw it fail on the base:
+
+```json
+"tests": {"command": "pytest -q", "passed": 812, "failed": 1, "known_failures": [
+  {"test": "tests/test_clock.py::test_dst", "evidence": "Fails the same way at the run's base commit 3f2a91c."}
+]}
+```
+
+The critic checks that each entry fails for the same reason without the change.
+A final or fix-round checkpoint must be ready to ship. `cct.py` refuses it when
+no test passed or none ran, when a test fails that is not a known failure, and
+when a deterministic check failed or a criterion that passed before now fails.
+`[iff the change has nothing to test, such as documentation only]` Ask the lead
+to waive the test run before the final checkpoint.
+
 ### Coder: `pr`
 
 ```json
@@ -288,7 +322,10 @@ turn. A worker's file holds only that worker's turns.
 ### Lead turns
 
 The lead records these with `cct.py post` as well: `intervention` (`reason`,
-`summary`, optional `rulings` of `{item, decision, rationale}` and `actions`;
+`summary`, optional `rulings` of `{item, decision, rationale}`, `actions` and
+`waive_tests`;
 the next turn brief shows all of them), `note`,
 `limits`, `review_result`, `fix_request`, `finding_update`, `acceptance`, `narrative`
-and `close`. Their fields are in the skill's `references/lead-turns.md`.
+and `close`. Their fields are in the skill's `references/lead-turns.md`. The
+lead also runs `cct.py verify`, which runs the brief's `check` commands at the
+last checkpoint and records the results as criteria checks.

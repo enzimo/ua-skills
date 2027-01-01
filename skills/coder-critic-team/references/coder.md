@@ -1,5 +1,7 @@
 # Coder
 
+<!-- max-chars: 4500 -->
+
 Write every line; a critic reviews your plan and checkpoints. Read `protocol.md`
 for turn formats and `brief.md` for scope.
 
@@ -42,7 +44,8 @@ lead rules on.
 
 - Commit each checkpoint (new files included); ignore generated files.
 - Wait for tests to finish; report exact HEAD pass/fail counts, including
-  isolated or pre-existing failures.
+  isolated or pre-existing failures. `[iff a failing test also fails without
+  your change]` List it in `known_failures`.
 - `[iff running full suites or slow/network tests]` Bound with a timeout; stop
   and isolate hangs, and report the blocker.
 - `[iff brief lists acceptance criteria]` Report real `criteria_checks` on

@@ -169,6 +169,10 @@ and Bedrock providers among them. A person's own saved model
 the brief the model and effort that will actually apply; omit `effort` when
 none applies.
 
+**Competing plans.** `[iff cct.py init says the run was drawn]` Record
+`"competing_plans": {"skipped": "Universal Agents wait limit"}` and run `init`
+again: planners and a judge would use waits the run needs.
+
 **Turns.** Universal Agents stops a task that would wait a sixth time
 (`MAX_WAITS_PER_TASK` in `custom_agents/task_wait_limit.py`). A turn counts as
 one wait when it delegates a task (a `manager_escalation` included, a

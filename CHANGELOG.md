@@ -5,8 +5,36 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `coder-critic-team`: `cct.py verify` runs the brief's `check` commands at the
+  last checkpoint, with a timeout, and records the results as criteria checks.
+- `coder-critic-team`: a trial of two independent plans, judged blind before the
+  run (`references/alternatives.md`). `cct.py init` draws 10% of the runs that
+  open a new pull request; the person can also ask for it. One coder still
+  builds the change and the critic reviews all of it. `cct.py experiment` says
+  from the runs' `stats.json` files whether the second plan added anything a
+  plan review would have missed.
+- `skill-creator`: `quick_validate.py` enforces a `<!-- max-chars: N -->` line
+  under a Markdown heading as the size limit of that section, or of the whole
+  file under its top heading.
+
 ### Changed
 
+- `coder-critic-team`: a final or fix-round checkpoint and a `ready_to_merge`
+  close are refused when a test fails that is not listed in `known_failures`,
+  when no test passed, when a deterministic check failed, or when a criterion
+  that passed before now fails. The lead can waive the test run, with a reason,
+  for a change that has nothing to test. Runs already closed are unaffected; a
+  run still open meets the new checks at its next turn.
+- `coder-critic-team`: a blocking critique needs a location and evidence: a
+  failing test or probe, a traced path, or the line of the brief or contract it
+  breaks. Security, concurrency, data integrity and compatibility critiques may
+  name the check that would settle them instead. The critic may run probes in a
+  throwaway copy of the checkout.
+- `coder-critic-team`: fine-tuning first asks whether code can enforce a fix,
+  scores candidates blind, records how each score was obtained, and tries
+  removing rules, judged on harm alone.
 - `coder-critic-team`: the shared protocol has four Trigger checks (database
   lock order and snapshots, tests that prove a guard or wiring call, owner and
   credential fallbacks, interface focus and request races) that apply only when

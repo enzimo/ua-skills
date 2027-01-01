@@ -10,8 +10,10 @@ work report shows. Standard library only; Python 3.9 or newer.
     cct.py state RUN_DIR [--json]
     cct.py turn  RUN_DIR --for coder|critic [--full]
     cct.py show  RUN_DIR (--item C03 | --event 12 | --items)
+    cct.py verify RUN_DIR [--only A1 A2] [--timeout SECONDS]
     cct.py stats RUN_DIR [--out stats.json]
     cct.py tidy  RUN_DIR --merged [--worktree]
+    cct.py experiment DIR [DIR ...]
 """
 
 from __future__ import annotations
@@ -19,16 +21,21 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import math
 import os
 import re
 import shutil
+import signal
 import stat
+import statistics
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:  # POSIX lock; the lead is the only writer, the lock guards accidents.
     import fcntl
@@ -46,6 +53,9 @@ CORE_LENSES = [
     "complexity", "concurrency", "failure_handling", "testing",
 ]
 EXTRA_LENSES = ["data_integrity", "compatibility", "operability"]
+# A miss here costs the most and a probe often cannot settle it, so a blocking
+# critique may still be only "possible" at a checkpoint.
+PROTECTED_LENSES = ["security", "concurrency", "data_integrity", "compatibility"]
 LENS_LABELS = {
     "intent": "Intent", "correctness": "Correctness", "security": "Security",
     "scalability": "Scalability", "modularity": "Modularity",
@@ -77,8 +87,17 @@ ACTOR_OF = {
     "review": "critic", "rebuttal": "critic",
     "brief": "lead", "intervention": "lead", "note": "lead", "limits": "lead",
     "review_result": "lead", "fix_request": "lead", "finding_update": "lead",
-    "acceptance": "lead", "narrative": "lead", "close": "lead",
+    "acceptance": "lead", "narrative": "lead", "close": "lead", "verify": "lead",
 }
+# Competing plans are a trial: this share of the runs that open a new pull
+# request gets a second plan, and 'experiment' says whether it was worth it.
+PLAN_DRAW_PERCENT = 10
+GAIN_KINDS = ["defect", "improvement"]
+# Set before the first drawn run, so the results cannot choose the rule.
+TRIAL_MIN_RUNS, TRIAL_MAX_RUNS = 10, 20
+TRIAL_KEEP_SHARE, TRIAL_STOP_SHARE = 0.3, 0.1
+VERIFY_TIMEOUT = 1800  # seconds one acceptance check may run
+OUTPUT_TAIL = 1500  # characters of a check's output kept in the ledger
 # Lead turns that may come at any point; check_turn adds the conditions.
 LEAD_ANYTIME = {"intervention", "note", "limits", "narrative", "acceptance", "close",
                 "finding_update", "review_result", "fix_request"}
@@ -303,6 +322,9 @@ class Run:
         self.pr: Optional[Dict[str, Any]] = None
         self.reviews: List[Dict[str, Any]] = []
         self.acceptance: Optional[Dict[str, Any]] = None
+        self.acceptance_seq = 0
+        self.tests_waived = False  # the lead said this change has nothing to test
+        self.verified_at: Dict[str, str] = {}  # criterion -> commit 'verify' last ran it at
         self.narrative: Optional[Dict[str, Any]] = None
         self.closed: Optional[Dict[str, Any]] = None
         self.interventions: List[Dict[str, Any]] = []
@@ -370,6 +392,8 @@ class Run:
                     item["state"] = "awaiting_final_call"
         elif kind == "intervention":
             self.interventions.append(event)
+            if "waive_tests" in data:
+                self.tests_waived = data["waive_tests"]
             for rule in data.get("rulings", []):
                 item = self.items[rule["item"]]
                 item["history"].append({"by": "lead", "kind": "ruling", **rule})
@@ -416,6 +440,11 @@ class Run:
                 self.in_fix = False
         elif kind == "acceptance":
             self.acceptance = data
+            self.acceptance_seq = event["seq"]
+        elif kind == "verify":
+            self._record_criteria_checks(event)
+            for chk in data["criteria_checks"]:
+                self.verified_at[chk["id"]] = data["head"]
         elif kind == "narrative":
             self.narrative = data
         elif kind == "close":
@@ -428,8 +457,11 @@ class Run:
                 "passed": chk["passed"], "evidence": chk["evidence"],
             })
 
-    def criteria_regret(self) -> Dict[str, Any]:
-        """Paired directional regret (GUARD): Regressed > Unsolved Gap > Mastered (pinned)."""
+    def criteria_regret(self, pending: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+        """Paired directional regret (GUARD): Regressed > Unsolved Gap > Mastered (pinned).
+
+        `pending` holds the criteria checks of a turn that is not recorded yet.
+        """
         regressed: List[Dict[str, Any]] = []
         unsolved: List[Dict[str, Any]] = []
         mastered: List[Dict[str, Any]] = []
@@ -437,7 +469,7 @@ class Run:
         layer1_failed: List[str] = []
         for c in self.brief.get("acceptance_criteria", []):
             cid = c["id"]
-            hist = self.criteria_history.get(cid) or []
+            hist = (self.criteria_history.get(cid) or []) + [c for c in pending if c["id"] == cid]
             base = {"id": cid, "text": c["text"]}
             if c.get("layer"):
                 base["layer"] = c["layer"]
@@ -449,6 +481,7 @@ class Run:
             curr = hist[-1]
             last_pass = next((h for h in reversed(hist[:-1]) if h["passed"]), None)
             entry = {**base, "passed": curr["passed"], "evidence": curr["evidence"],
+                     "seq": curr.get("seq"),
                      "round": curr.get("round"), "actor": curr.get("actor")}
             if not curr["passed"] and c.get("layer") == "deterministic":
                 layer1_failed.append(cid)
@@ -466,6 +499,12 @@ class Run:
             "unchecked": unchecked,
             "layer1_failed": layer1_failed,
         }
+
+    def not_verified(self) -> List[str]:
+        """Criteria with a check command that 'cct.py verify' has not run at the last checkpoint."""
+        head = self.reviewed_head()
+        return [c["id"] for c in self.brief.get("acceptance_criteria", [])
+                if c.get("check") and self.verified_at.get(c["id"]) != head]
 
     def rebuttal_eligible(self, item: Dict[str, Any], decision: str) -> bool:
         if decision == "accept":
@@ -597,7 +636,11 @@ class Run:
             todo.append({"actor": "lead", "type": "finding_update", "items": unfiled,
                          "why": "file or propose follow-ups for non-blocking findings"})
         if not self.acceptance:
-            todo.append({"actor": "lead", "type": "acceptance"})
+            entry = {"actor": "lead", "type": "acceptance"}
+            if self.not_verified():
+                entry["why"] = (f"run 'cct.py verify' first: the check command(s) of "
+                                f"{span(self.not_verified())} have not run at the last checkpoint")
+            todo.append(entry)
         if not self.narrative:
             todo.append({"actor": "lead", "type": "narrative"})
         todo.append({"actor": "lead", "type": "close"})
@@ -622,9 +665,9 @@ class Run:
             sig.append({"signal": "blocker_dispute",
                         "detail": f"blocking critique(s) {span(rule)} need a ruling"})
         cps = self.checkpoints
-        if len(cps) >= 2 and all((c["data"]["tests"].get("failed") or 0) > 0 for c in cps[-2:]):
+        if len(cps) >= 2 and all(new_failures(c["data"]["tests"]) > 0 for c in cps[-2:]):
             sig.append({"signal": "tests_failing",
-                        "detail": "the last two checkpoints reported failing tests"})
+                        "detail": "the last two checkpoints reported failing tests that are not known failures"})
         if cps and cps[-1]["data"]["git"]["adds"] + cps[-1]["data"]["git"]["dels"] == 0:
             sig.append({"signal": "no_progress", "detail": "the last checkpoint changed no lines"})
         max_cp = self.limits.get("max_checkpoints")
@@ -677,6 +720,8 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
                ) -> Tuple[str, Dict[str, Any], Optional[str]]:
     """Validate one turn against the protocol and normalise it for the ledger."""
     kind = need(turn, "type", "turn")
+    if kind == "verify":
+        raise CctError("only 'cct.py verify' records a verify turn; run it instead of posting one")
     if kind not in ACTOR_OF or kind == "brief":
         raise CctError(f"unknown turn type '{kind}'")
     if ACTOR_OF[kind] != actor:
@@ -730,6 +775,8 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
                 "suggestion": text_of(item, "suggestion", iw),
                 "confidence": one_of(item.get("confidence", "likely"), CONFIDENCE, iw),
             }
+            if entry["severity"] == "blocking":
+                check_blocking(entry, rnd, iw)
             if item.get("reraises"):
                 prior = run.items.get(item["reraises"])
                 if not prior:
@@ -804,6 +851,7 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
             for key in ("passed", "failed"):
                 if need(tests, key, f"{where} tests", int) < 0:
                     raise CctError(f"{where} tests: '{key}' must be non-negative")
+        check_known_failures(tests, f"{where} tests")
         if "command" in tests and tests["command"] is not None:
             text_of(tests, "command", f"{where} tests")
         data["tests"] = tests
@@ -817,6 +865,13 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
         checks = validate_criteria_checks(run, turn, where)
         if checks:
             data["criteria_checks"] = checks
+        if data["final"] or run.in_fix:
+            # Both kinds go out with the pull request, and nothing after them
+            # could repair the run's record.
+            problems = readiness_problems(run, tests, checks)
+            if problems:
+                raise CctError(f"{where}: a {'fix-round' if run.in_fix else 'final'} checkpoint must "
+                               f"be ready to ship: {'; '.join(problems)}")
         data["git"] = checkpoint_git(run, rnd)
 
     elif kind == "pr":
@@ -881,6 +936,10 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
             need(rule, "rationale", rw)
         data["rulings"] = [{k: r[k] for k in ("item", "decision", "rationale")} for r in rulings]
         data["actions"] = list_of(turn, "actions", where, str, required=False)
+        if "waive_tests" in turn:
+            if not isinstance(turn["waive_tests"], bool):
+                raise CctError(f"{where}: 'waive_tests' must be true or false")
+            data["waive_tests"] = turn["waive_tests"]
         if rulings:
             rnd = run.items[rulings[0]["item"]]["round"]
 
@@ -1004,6 +1063,20 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
             one_of(need(c, "status", cw), CRITERION_STATUS, cw)
             need(c, "evidence", cw)
         data["criteria"] = [{k: c[k] for k in ("id", "status", "evidence")} for c in criteria]
+        gains = [g["id"] for g in (run.brief.get("competing_plans") or {}).get("gains", [])]
+        checked = list_of(turn, "plan_gains", where, dict, required=False)
+        if sorted(str(g.get("id")) for g in checked) != sorted(gains):
+            raise CctError(f"{where}: " + (f"say in 'plan_gains' whether each of {', '.join(gains)} "
+                                           "held in the final code" if gains else
+                                           "the brief has no competing-plan gains; remove "
+                                           "'plan_gains'"))
+        for g in checked:
+            gw = f"{where} {g['id']}"
+            if not isinstance(g.get("held"), bool):
+                raise CctError(f"{gw}: 'held' must be true or false")
+            need(g, "evidence", gw)
+        if checked:
+            data["plan_gains"] = [{k: g[k] for k in ("id", "held", "evidence")} for g in checked]
 
     elif kind == "narrative":
         data["summary"] = need(turn, "summary", where)
@@ -1016,6 +1089,69 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
         data["note"] = text_of(turn, "note", where)
         check_close(run, data["outcome"], where)
     return kind, data, rnd
+
+
+def check_blocking(item: Dict[str, Any], rnd: Optional[str], where: str) -> None:
+    """A critique that stops the work must say where and how it fails."""
+    for key in ("where", "detail"):
+        if not item[key].strip():
+            raise CctError(f"{where}: a blocking critique needs '{key}': "
+                           + ("the file and line, plan unit or checkpoint" if key == "where" else
+                              "the failing scenario and the evidence for it"))
+    if item["confidence"] == "possible" and rnd != "plan" and item["lens"] not in PROTECTED_LENSES:
+        raise CctError(f"{where}: a blocking critique on a checkpoint cannot be only 'possible' "
+                       f"outside {', '.join(PROTECTED_LENSES)}; show it with a probe or a traced "
+                       "path, or make it should_fix")
+
+
+def check_known_failures(tests: Dict[str, Any], where: str) -> None:
+    known = list_of(tests, "known_failures", where, dict, required=False)
+    if known and "not_run" in tests:
+        raise CctError(f"{where}: 'known_failures' needs a run that counted them")
+    names = []
+    for n, entry in enumerate(known, 1):
+        names.append(need(entry, "test", f"{where} known_failures[{n}]").strip())
+        need(entry, "evidence", f"{where} known_failures[{n}]")
+    if len(set(names)) != len(names):
+        raise CctError(f"{where}: 'known_failures' names a test twice")
+    if len(names) > tests.get("failed", 0):
+        raise CctError(f"{where}: 'known_failures' names {len(names)} test(s) but only "
+                       f"{tests['failed']} failed; list one entry for each test that failed")
+
+
+def new_failures(tests: Dict[str, Any]) -> int:
+    """Failed tests the coder did not show failing without the change too."""
+    return (tests.get("failed") or 0) - len(tests.get("known_failures") or [])
+
+
+def readiness_problems(run: Run, tests: Dict[str, Any], pending: Sequence[Dict[str, Any]] = (),
+                       settled: Sequence[str] = ()) -> List[str]:
+    """What the tests and criteria checks of a checkpoint leave unproven.
+
+    `pending` are the checks of a turn not recorded yet; `settled` are criteria
+    whose regression the lead has since cleared.
+    """
+    problems = []
+    if not run.tests_waived:
+        fix = ("run them, or if this change has nothing to test the lead records an intervention "
+               "with \"waive_tests\": true")
+        if "not_run" in tests:
+            problems.append(f"the tests did not run ({tests['not_run']}); {fix}")
+        elif not tests["passed"]:
+            problems.append(f"no test passed; {fix}")
+    failures = new_failures(tests)
+    if failures > 0:
+        problems.append(f"{failures} test(s) fail; fix them, or list each one that also fails "
+                        "without this change in tests.known_failures")
+    regret = run.criteria_regret(pending)
+    if regret["layer1_failed"]:
+        problems.append(f"deterministic check(s) {span(regret['layer1_failed'])} failed when last "
+                        "run; fix them and report the passing run in criteria_checks")
+    regressed = [c["id"] for c in regret["regressed"]
+                 if c["id"] not in regret["layer1_failed"] and c["id"] not in settled]
+    if regressed:
+        problems.append(f"{span(regressed)} passed before and now fail")
+    return problems
 
 
 def check_close(run: Run, outcome: str, where: str) -> None:
@@ -1056,6 +1192,13 @@ def check_close(run: Run, outcome: str, where: str) -> None:
         problems.append("the acceptance criteria are not checked")
     elif any(c["status"] == "unmet" for c in run.acceptance["criteria"]):
         problems.append("an acceptance criterion is unmet")
+    if run.checkpoints:
+        # The lead's own later verdict settles a criterion that is read, not
+        # run. Nothing written settles a failing deterministic check.
+        met = {c["id"] for c in (run.acceptance or {}).get("criteria", []) if c["status"] == "met"}
+        settled = [c["id"] for c in run.criteria_regret()["regressed"]
+                   if c["id"] in met and c["seq"] < run.acceptance_seq]
+        problems += readiness_problems(run, run.checkpoints[-1]["data"]["tests"], settled=settled)
     if problems:
         raise CctError(f"{where}: not ready to merge: {'; '.join(problems)}. "
                        "Close as needs_attention or blocked instead")
@@ -1192,6 +1335,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     started_at = now_iso(args.at)
     if run_dir.exists() and any(run_dir.iterdir()):
         raise CctError(f"{run_dir} is not empty; use a new run folder")
+    brief["competing_plans"] = competing_plans(run_dir, brief)
     for sub in ("turns", "diffs", "roles"):
         (run_dir / sub).mkdir(parents=True, exist_ok=True)
     for name in ROLE_FILES:
@@ -1205,7 +1349,75 @@ def cmd_init(args: argparse.Namespace) -> None:
           f"commits of {repo['branch']} after it.")
     for note in notes:
         print(f"Note: {note}")
+    plans = brief["competing_plans"]
+    if "skipped" in plans:
+        print("Note: drawn for competing plans and skipped; the trial counts it as drawn")
+    elif plans.get("gains"):
+        print("Note: say in the acceptance turn's plan_gains whether "
+              f"{span([g['id'] for g in plans['gains']])} held in the final code")
     print(f"Next: start the coder with the turn brief from 'cct.py turn {run_dir} --for coder'.")
+
+
+def plan_drawn(run_dir: Path, brief: Dict[str, Any]) -> bool:
+    """Whether the trial picks this run. The same names always draw the same,
+    so running init again cannot draw again."""
+    seed = f"{brief['repo']['branch']}\n{run_dir.name}".encode("utf-8")
+    return int(hashlib.sha256(seed).hexdigest(), 16) % 100 < PLAN_DRAW_PERCENT
+
+
+def competing_plans(run_dir: Path, brief: Dict[str, Any]) -> Dict[str, Any]:
+    """Check the brief's competing_plans against the draw; return what the ledger keeps."""
+    where = "brief.competing_plans"
+    given = brief.get("competing_plans")
+    if given is not None and not isinstance(given, dict):
+        raise CctError(f"{where}: must be an object")
+    given = given or {}
+    if not isinstance(given.get("requested", False), bool):
+        raise CctError(f"{where}: 'requested' must be true or false")
+    if given.get("requested"):
+        arm = "requested"
+    elif brief.get("pull_request"):
+        arm = "not_eligible"
+    else:
+        arm = "drawn" if plan_drawn(run_dir, brief) else "not_drawn"
+    if arm in ("not_eligible", "not_drawn"):
+        if given:
+            raise CctError(f"{where}: this run was not drawn for competing plans; remove the field, "
+                           "or set \"requested\": true when the person asked for them")
+        return {"arm": arm}
+    if "skipped" in given:
+        if arm == "requested":
+            raise CctError(f"{where}: give either 'requested' or 'skipped'")
+        return {"arm": arm, "skipped": need(given, "skipped", where)}
+    if not set(given) - {"requested"}:
+        raise CctError(f"this run {'was drawn' if arm == 'drawn' else 'is marked'} for competing "
+                       f"plans. Follow {SKILL_DIR / 'references' / 'alternatives.md'}, add "
+                       "'competing_plans' to the brief and run init again with the same run folder "
+                       "and branch names")
+    out: Dict[str, Any] = {"arm": arm}
+    for key in ("usual", "chosen"):
+        out[key] = one_of(need(given, key, where), ["A", "B"], f"{where}.{key}")
+    models = need(given, "models", where, dict)
+    out["models"] = {k: need(models, k, f"{where}.models") for k in ("A", "B", "judge", "reviewer")}
+    minutes = given.get("minutes")
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) \
+            or not math.isfinite(minutes) or minutes <= 0:
+        raise CctError(f"{where}: 'minutes' must be the minutes from starting the planners to the "
+                       "decision")
+    out["minutes"] = minutes
+    out["gains"] = []
+    for n, g in enumerate(list_of(given, "gains", where, dict), 1):
+        gw = f"{where} gain {n}"
+        gain = {"id": f"G{n}", "kind": one_of(need(g, "kind", gw), GAIN_KINDS, gw),
+                "text": need(g, "text", gw), "evidence": need(g, "evidence", gw)}
+        if not isinstance(g.get("review_found"), bool):
+            raise CctError(f"{gw}: 'review_found' must be true or false: whether the review of the "
+                           "usual plan alone raised it too")
+        gain["review_found"] = g["review_found"]
+        out["gains"].append(gain)
+    if out["chosen"] != out["usual"] and not out["gains"]:
+        raise CctError(f"{where}: the other plan was chosen, so list what it gained")
+    return out
 
 
 def run_start(repo: Dict[str, Any], existing_pr: bool) -> Tuple[str, str, List[str]]:
@@ -1769,6 +1981,9 @@ def tests_text(tests: Dict[str, Any]) -> str:
     text = f"{tests['passed']} passed, {tests['failed']} failed"
     if tests.get("command"):
         text += f" (`{tests['command']}`)"
+    if tests.get("known_failures"):
+        text += ". The coder says these also fail without the change: " + "; ".join(
+            f"{k['test']} ({k['evidence']})" for k in tests["known_failures"])
     return text
 
 
@@ -1798,6 +2013,10 @@ def news_lines(e: Dict[str, Any]) -> List[str]:
         lines = [f"- Lead stepped in ({d['reason'].replace('_', ' ')}): {d['summary']}"]
         lines += [f"  Ruling on {r['item']}: {r['decision']} — {r['rationale']}" for r in d["rulings"]]
         lines += [f"  - {a}" for a in d.get("actions", [])]
+        if "waive_tests" in d:
+            lines.append("  - Checkpoints may go without a test run: the lead says there is nothing "
+                         "to test" if d["waive_tests"] else
+                         "  - The test waiver is withdrawn: run the tests again")
         return lines
     if e["type"] == "review":
         ids = [i["id"] for i in d["items"]]
@@ -1822,6 +2041,97 @@ def cmd_show(args: argparse.Namespace) -> None:
     else:
         for item in run.items.values():
             print(f"{item['id']} {item['round']:<8} {item['severity']:<10} {item['state']:<20} {item['title']}")
+
+
+# -------------------------------------------------------------------- verify
+
+def run_check(command: str, cwd: str, timeout: float) -> Dict[str, Any]:
+    """Run one acceptance check in its own process group; exit code 0 is a pass."""
+    shell = shutil.which("bash") or "/bin/sh"
+    started = time.monotonic()
+    timed_out = False
+    # A file, not a pipe: a process the check leaves behind cannot block the read.
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen([shell, "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            # Also after a normal exit: servers the check started must not outlive it.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+        out.seek(max(0, out.seek(0, os.SEEK_END) - 4 * OUTPUT_TAIL))
+        tail = out.read().decode("utf-8", errors="replace").strip()[-OUTPUT_TAIL:]
+    return {"command": command, "exit_code": None if timed_out else proc.returncode,
+            "timed_out": timed_out, "seconds": round(time.monotonic() - started, 1),
+            "output_tail": tail}
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    """Run the brief's check commands at the last checkpoint and record what they did."""
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise CctError("verify: --timeout must be a positive number of seconds")
+    run = Run(Path(args.run_dir))
+    if run.closed:
+        raise CctError("the run is closed")
+    checks = {c["id"]: c["check"] for c in run.brief["acceptance_criteria"] if c.get("check")}
+    if not checks:
+        raise CctError("verify: no acceptance criterion in the brief has a 'check' command")
+    unknown = [i for i in args.only or [] if i not in checks]
+    if unknown:
+        raise CctError(f"verify: {', '.join(unknown)} is not a criterion with a 'check' command; "
+                       f"those are {', '.join(checks)}")
+    wanted = {i: c for i, c in checks.items() if not args.only or i in args.only}
+    repo = repo_path(run)
+
+    def head_problem(state: Run) -> str:
+        head = state.reviewed_head()
+        if not head:
+            return "record a checkpoint first"
+        if git(repo, "rev-parse", "HEAD") != head:
+            return "HEAD is not the last checkpoint; record a checkpoint for it first"
+        return ""
+
+    problem = head_problem(run) or worktree_problem(repo)
+    if problem:
+        raise CctError(f"verify: {problem}")
+    head = run.reviewed_head()
+    results: Dict[str, Dict[str, Any]] = {}
+    for command in dict.fromkeys(wanted.values()):
+        ids = [i for i, c in wanted.items() if c == command]
+        print(f"Running {span(ids)}: {command}", flush=True)
+        res = results[command] = run_check(command, repo, args.timeout)
+        res["criteria"] = ids
+        how = (f"timed out after {args.timeout:g} s" if res["timed_out"]
+               else f"exit code {res['exit_code']} in {res['seconds']} s")
+        res["passed"] = res["exit_code"] == 0
+        res["evidence"] = f"cct.py verify at {head[:10]}: {how}"
+        print(f"  {'passed' if res['passed'] else 'FAILED'}: {how}", flush=True)
+        if not res["passed"] and res["output_tail"]:
+            print("  " + res["output_tail"].replace("\n", "\n  "), flush=True)
+    # The checks can take long; a turn may have been recorded meanwhile.
+    run = Run(run.dir)
+    problem = "the run was closed" if run.closed else head_problem(run)
+    if problem or run.reviewed_head() != head:
+        raise CctError(f"verify: the checkout or the run moved on while the checks ran"
+                       f"{f' ({problem})' if problem else ''}; nothing was recorded, run it again")
+    append(run, "lead", "verify", {
+        "head": head,
+        "criteria_checks": [{"id": i, "passed": results[c]["passed"], "evidence": results[c]["evidence"]}
+                            for i, c in wanted.items()],
+        "runs": [{k: v for k, v in r.items() if k not in ("passed", "evidence")}
+                 for r in results.values()]})
+    problem = worktree_problem(repo)
+    if problem:
+        print(f"Warning: the checks changed the checkout ({problem}); restore it before the next turn")
+    print_next(run)
+    print_handoffs(run)
+    return 0 if all(r["passed"] for r in results.values()) else 1
 
 
 # ---------------------------------------------------------------------- tidy
@@ -2275,6 +2585,14 @@ def compute_stats(run: Run) -> Dict[str, Any]:
         "findings": findings,
         "warnings": warnings,
     }
+    if brief.get("competing_plans"):
+        held = {g["id"]: g for g in (run.acceptance or {}).get("plan_gains", [])}
+        plans = dict(brief["competing_plans"])
+        if "gains" in plans:
+            plans["gains"] = [{**g, "held": held.get(g["id"], {}).get("held"),
+                               "held_evidence": held.get(g["id"], {}).get("evidence", "")}
+                              for g in plans["gains"]]
+        stats_out["competing_plans"] = plans
     if regret["has_checks"]:
         stats_out["criteria_regret"] = {
             "regressed": [c["id"] for c in regret["regressed"]],
@@ -2284,6 +2602,91 @@ def compute_stats(run: Run) -> Dict[str, Any]:
             "layer1_failed": regret["layer1_failed"],
         }
     return stats_out
+
+
+def trial_runs(roots: Sequence[str]) -> List[Dict[str, Any]]:
+    """The stats of every run below the given folders that took part in the draw."""
+    found: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    for root in roots:
+        if not Path(root).is_dir():
+            raise CctError(f"{root} is not a folder")
+        for path in sorted(Path(root).rglob("stats.json")):
+            try:
+                s = json.loads(path.read_text(encoding="utf-8"))
+                arm = s["competing_plans"]["arm"]
+                key = (s["run"]["title"], s["run"]["started_at"], str(s["run"]["repo"].get("branch")))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue  # another tool's file, or a run from before the trial
+            # A copied run folder counts once, with its latest statistics.
+            if arm in ("drawn", "not_drawn") and (
+                    key not in found or s["generated_at"] > found[key]["generated_at"]):
+                found[key] = s
+    return list(found.values())
+
+
+def added_signal(s: Dict[str, Any]) -> bool:
+    """The second plan exposed a defect in the usual one that a review of the
+    usual plan alone missed, and the final code has the better answer."""
+    return any(g["kind"] == "defect" and not g["review_found"] and g.get("held")
+               for g in s["competing_plans"].get("gains", []))
+
+
+def trial_verdict(runs: int, hits: int) -> str:
+    if runs < TRIAL_MIN_RUNS:
+        return f"too early: {runs} of {TRIAL_MIN_RUNS} drawn runs with two plans are closed"
+    if hits / runs >= TRIAL_KEEP_SHARE:
+        return "adds signal: propose keeping it, or drawing more runs"
+    if hits / runs <= TRIAL_STOP_SHARE or runs >= TRIAL_MAX_RUNS:
+        return "does not add enough signal: propose removing it"
+    return f"undecided: look again at {TRIAL_MAX_RUNS} drawn runs"
+
+
+def cmd_experiment(args: argparse.Namespace) -> None:
+    """Compare drawn runs with the rest, and count what the second plans added."""
+    runs = trial_runs(args.dirs)
+    closed = [s for s in runs if s["run"]["status"] not in ("in_progress", "abandoned")]
+    drawn = [s for s in closed if s["competing_plans"]["arm"] == "drawn"]
+    rest = [s for s in closed if s["competing_plans"]["arm"] == "not_drawn"]
+    planned = [s for s in drawn if "skipped" not in s["competing_plans"]]
+    print(f"Competing plans trial: {len(closed)} closed run(s), {len(drawn)} drawn, {len(rest)} not "
+          f"drawn; {len(runs) - len(closed)} open or abandoned run(s) left out")
+    for s in drawn:
+        if "skipped" in s["competing_plans"]:
+            print(f"  Skipped: {s['run']['title']}: {s['competing_plans']['skipped']}")
+    hits = [s for s in planned if added_signal(s)]
+    if planned:
+        plans = [s["competing_plans"] for s in planned]
+        print(f"Drawn runs with two plans: {len(planned)}")
+        print(f"  the other plan was chosen: {sum(p['chosen'] != p['usual'] for p in plans)}")
+        print(f"  the other plan added something: {sum(bool(p['gains']) for p in plans)}")
+        print("  it exposed a defect the plan review missed, and the fix held: "
+              f"{len(hits)} ({100 * len(hits) / len(planned):.0f}%)")
+        print(f"  median planning time: {statistics.median(p['minutes'] for p in plans):.0f} min")
+    print(f"Verdict: {trial_verdict(len(planned), len(hits))}")
+    if not drawn or not rest:
+        return
+
+    def upheld(s: Dict[str, Any], plan: bool) -> int:
+        return sum(1 for i in s["item_list"] if i["severity"] == "blocking"
+                   and i["outcome"] in ("accepted", "partial") and (i["round"] == "plan") == plan)
+
+    def minutes(s: Dict[str, Any]) -> float:
+        return s["run"]["elapsed_min"] + s["competing_plans"].get("minutes", 0)
+
+    rows = [
+        ("blocking critiques upheld, plan", statistics.mean, lambda s: upheld(s, True)),
+        ("blocking critiques upheld, later", statistics.mean, lambda s: upheld(s, False)),
+        ("blocking review findings", statistics.mean, lambda s: sum(
+            1 for f in s["findings"] if f["severity"] == "blocking" and f["stage"] == "after_pr")),
+        ("minutes, planning included", statistics.median, minutes),
+        ("lines changed", statistics.median, lambda s: s["diff"]["adds"] + s["diff"]["dels"]),
+    ]
+    print(f"{'Per run (mean; median for the last two)':<42}{'drawn':>10}{'not drawn':>12}")
+    for label, average, value in rows:
+        a, b = average([value(s) for s in drawn]), average([value(s) for s in rest])
+        print(f"{label:<42}{a:>10.1f}{b:>12.1f}")
+    print("Runs differ so much that this table cannot settle the question with fewer than about 70 "
+          "drawn runs. Read it for harm, not as proof of a gain.")
 
 
 SPAN_WORDS = {"plan": "plan", "review": "review", "response": "response",
@@ -2305,7 +2708,7 @@ def timeline(run: Run, rel) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]
     prev = run.events[0]["ts"]
     for e in run.events[1:]:
         before_run = e["type"] == "review_result" and e["data"].get("stage") == "before_run"
-        if e["type"] in ("note", "limits") or before_run:
+        if e["type"] in ("note", "limits", "verify") or before_run:
             continue
         ran = e["type"] == "review_result" and e["data"].get("ran")
         lane = "review" if ran else e["actor"]
@@ -2384,6 +2787,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     g.add_argument("--event", type=int)
     g.add_argument("--items", action="store_true")
     p.set_defaults(func=cmd_show)
+    p = sub.add_parser("verify", help="run the brief's check commands at the last checkpoint and "
+                                      "record the results; exits 1 when one fails")
+    p.add_argument("run_dir")
+    p.add_argument("--only", nargs="+", metavar="ID", help="only these criteria")
+    p.add_argument("--timeout", type=float, default=VERIFY_TIMEOUT,
+                   help="seconds each command may run (default: %(default)s)")
+    p.set_defaults(func=cmd_verify)
     p = sub.add_parser("stats", help="compute report statistics from the ledger and git")
     p.add_argument("run_dir")
     p.add_argument("--out")
@@ -2395,13 +2805,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--worktree", action="store_true",
                    help="also remove the coder's clean linked worktree and its merged local branch")
     p.set_defaults(func=cmd_tidy)
+    p = sub.add_parser("experiment", help="whether competing plans add signal, from the stats.json "
+                                          "files below the given folders")
+    p.add_argument("dirs", nargs="+", metavar="DIR")
+    p.set_defaults(func=cmd_experiment)
     args = parser.parse_args(argv)
     try:
-        args.func(args)
+        return args.func(args) or 0
     except CctError as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 2
-    return 0
 
 
 if __name__ == "__main__":

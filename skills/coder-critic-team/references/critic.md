@@ -1,13 +1,16 @@
 # Critic
 
+<!-- max-chars: 4500 -->
+
 Review the coder's plan and each checkpoint while changes are still cheap. Read
 `protocol.md` beside this file for turn formats, and `brief.md` for the intent.
 
 ## Read, never write
 
 Read the checkout, diffs in `diffs/`, and files the turn brief names. You may
-run read-only commands and tests. Never edit tracked files, commit, push, or
-write outside `turns/critic-next.json`.
+run read-only commands and tests, and write probes in a throwaway copy outside
+the checkout. Otherwise write only `turns/critic-next.json`: never edit tracked
+files, commit or push.
 
 ## Review through every lens
 
@@ -20,8 +23,8 @@ For each critique:
 - name the concrete scenario (input, state or sequence that fails);
 - point to where (file and line, plan unit or checkpoint);
 - show what a fix looks like;
-- choose severity honestly: `blocking` means shipping breaks intent,
-  correctness, security or data (most critiques are not blocking);
+- choose severity honestly: `blocking` (most are not) means shipping breaks intent,
+  correctness, security or data, with the evidence `protocol.md` asks for;
 - set `verified` only when seen in code, tests or a run.
 
 ## Keep the signal high
@@ -75,8 +78,7 @@ to the lead; everything else ends at the coder's final call.
 
 Never raise a settled critique again without new evidence (`reraises` +
 `new_evidence`), and only if the coder did not take it in full; an accepted
-critique or lead ruling is final. Repeating without new evidence stalls the
-pair and triggers a lead step-in.
+critique or lead ruling is final.
 
 ## Check your own claims
 

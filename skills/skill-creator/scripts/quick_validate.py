@@ -19,6 +19,13 @@ GENERATED_EXAMPLE_PATHS = (
 )
 
 
+# On a line of its own under a heading: the most characters that heading's
+# section may hold, subsections included. Under the top heading it covers the file.
+SIZE_LIMIT = re.compile(r"^<!-- max-chars: (\d+) -->$")
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
 BLOCK_SCALAR = re.compile(r"^([|>])(?:[+-]?\d*|\d*[+-]?)(?:\s+#.*)?$")
 
 
@@ -121,6 +128,45 @@ def unfinished_scaffold(skill_path, skill_content):
     return None
 
 
+def oversized_section(skill_path):
+    """Return a message for the first Markdown section over its declared size limit."""
+    for path in sorted(skill_path.rglob("*.md")):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        except UnicodeDecodeError:
+            continue
+        headings = []  # (line index, level, title)
+        limits = []  # (heading, limit)
+        fence = ""
+        for index, line in enumerate(lines):
+            mark = FENCE.match(line)
+            if fence:
+                closes = mark and mark.group(1).startswith(fence)
+                if closes and not line.strip().strip(fence[0]):
+                    fence = ""
+                continue
+            if mark:
+                fence = mark.group(1)
+                continue
+            heading = HEADING.match(line)
+            if heading:
+                headings.append((index, len(heading.group(1)), heading.group(2)))
+            limit = SIZE_LIMIT.match(line.strip())
+            if limit and headings:
+                limits.append((headings[-1], int(limit.group(1))))
+        for (start, level, title), limit in limits:
+            end = next((i for i, lvl, _ in headings if i > start and lvl <= level), len(lines))
+            # The top heading stands for the whole file.
+            first = 0 if level == 1 else start
+            size = len("".join(lines[first:end]))
+            if size > limit:
+                return (
+                    f"{path.relative_to(skill_path).as_posix()}: section '{title}' has "
+                    f"{size} characters; its limit is {limit}"
+                )
+    return None
+
+
 def validate_skill(skill_path):
     """Validate package structure and reject unfinished generated content."""
     skill_path = Path(skill_path)
@@ -163,6 +209,10 @@ def validate_skill(skill_path):
         return False, (
             f"Unfinished scaffold in {relative_path.as_posix()}: found '{marker}'"
         )
+
+    oversized = oversized_section(skill_path)
+    if oversized:
+        return False, oversized
 
     return True, "Skill is valid"
 

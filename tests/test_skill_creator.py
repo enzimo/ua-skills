@@ -213,6 +213,32 @@ Reproduce the alert, isolate the failing component, restore service, and verify 
                 self.assertFalse(valid, f"{label} unexpectedly passed")
                 self.assertIn(expected, message.casefold())
 
+    def test_validator_enforces_declared_size_limits(self):
+        front = "---\nname: incident-triage\ndescription: Guides triage.\n---\n\n# Incident triage\n"
+        filler = "x" * 80
+        for label, text, valid_expected in (
+            ("whole_file_over", f"# Role\n\n<!-- max-chars: 60 -->\n\n{filler}\n", False),
+            ("whole_file_counts_later_sections",
+             f"# Role\n\n<!-- max-chars: 60 -->\n\n## Later\n\n{filler}\n", False),
+            ("whole_file_under", f"# Role\n\n<!-- max-chars: 200 -->\n\n{filler}\n", True),
+            ("section_over", f"# Role\n\n### Checks\n\n<!-- max-chars: 60 -->\n\n{filler}\n", False),
+            ("section_ends_at_the_next_heading",
+             f"# Role\n\n### Checks\n\n<!-- max-chars: 60 -->\n\n## Next\n\n{filler}\n", True),
+            ("fenced_heading_does_not_end_it",
+             f"# Role\n\n### Checks\n\n<!-- max-chars: 60 -->\n```sh\n# no\n```\n{filler}\n", False),
+            ("mention_is_not_a_limit", f"# Role\n\nUse `<!-- max-chars: 6 -->`.\n\n{filler}\n", True),
+            ("fenced_example_is_not_a_limit",
+             f"# Role\n\n```\n<!-- max-chars: 6 -->\n```\n\n{filler}\n", True),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as output_dir:
+                skill_dir = self.write_skill(Path(output_dir), "incident-triage", front)
+                (skill_dir / "references").mkdir()
+                (skill_dir / "references" / "role.md").write_text(text, encoding="utf-8")
+                valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
+                self.assertEqual(valid, valid_expected, message)
+                if not valid:
+                    self.assertIn("references/role.md: section", message)
+
 
 class SkillPackagerTests(unittest.TestCase):
     def test_packager_excludes_python_cache_artifacts(self):
