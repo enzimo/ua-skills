@@ -41,7 +41,7 @@ Below is a summary of the skills currently available in this repository:
 | **`markitdown`** | Handles URLs, HTML, JSON/XML, images, audio, archives, Outlook, YouTube, plugins, OCR-related workflows, and other conversion needs outside Universal Agents' bundled local AnyDoc format set. |
 | **`searxng-search`** | Searches the web through a privacy-respecting SearXNG metasearch instance for web, news, image, video, and specialized queries. |
 | **`single-page-site`** | Builds Universal Agents-styled single-page articles, comparisons, how-tos, and interactive apps with optional structured UI and follow-up chat. |
-| **`skill-creator`** | Guides creation and iterative improvement of effective skills through concrete examples, reusable resources, progressive disclosure, packaging, and feedback. |
+| **`skill-creator`** | Guides creation and iterative improvement of effective skills through concrete examples, reusable resources, progressive disclosure, packaging, `evals/cases.json` evaluation cases, `score_evals.py` baseline-vs-candidate scoring, and feedback. |
 | **`systematic-debugging`** | Applies a four-phase debugging methodology with root cause analysis before fixes. |
 | **`user-onboarding-guide`** | Guides early Universal Agents conversations with a warm opt-in tour of the team, sign-ins, the Inbox, schedules, objectives, memory, files and the Web Chat screen, then a menu of deeper and administrator-only topics, with remembered progress. |
 
@@ -93,7 +93,8 @@ python skills/skill-creator/scripts/init_skill.py <skill-name> --path skills/ \
 
 ### 2. Validate a Skill
 
-Check frontmatter, naming, directory identity, and unfinished generated content:
+Check frontmatter, naming, directory identity, unfinished generated content, and
+optional `evals/cases.json` test cases:
 
 ```bash
 python skills/skill-creator/scripts/quick_validate.py skills/<skill-name>
@@ -101,10 +102,21 @@ python skills/skill-creator/scripts/quick_validate.py skills/<skill-name>
 
 ### 3. Package a Skill
 
-Generate a packaged ZIP file for distribution:
+Generate a packaged ZIP file for distribution (`evals/` is validated first and
+excluded from the archive):
 
 ```bash
 python skills/skill-creator/scripts/package_skill.py skills/<skill-name>
+```
+
+### 4. Score Evaluation Runs
+
+Compare saved baseline and candidate runs for a skill that defines
+`evals/cases.json` (pass `--allow-scripts` only after reviewing any check
+scripts):
+
+```bash
+python skills/skill-creator/scripts/score_evals.py skills/<skill-name> <results-dir> [--allow-scripts]
 ```
 
 ## 📦 Versioning & Releases

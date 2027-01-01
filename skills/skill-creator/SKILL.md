@@ -153,7 +153,7 @@ Make sure to understand the user's intent. The current conversation might alread
 1. What should this skill enable Agent to do?
 2. When should this skill trigger? (what user phrases/contexts)
 3. What's the expected output format?
-4. Should we set up test cases to verify the skill works? Skills with objectively verifiable outputs (file transforms, data extraction, code generation, fixed workflow steps) benefit from test cases. Skills with subjective outputs (writing style, art) often don't need them. Suggest the appropriate default based on the skill type, but let the user decide.
+4. Decide whether test cases are worth adding (see Step 6 and `references/evaluations.md`).
 
 #### Interview and Research
 
@@ -253,44 +253,55 @@ The packaging script will:
    - Skill naming conventions and directory identity
    - Description presence and disallowed angle brackets
    - Unfinished generated placeholders and example files
+   - Optional `evals/cases.json` schema and path containment when present
 
-2. **Package** the skill if validation passes, creating a zip file named after the skill (e.g., `my-skill.zip`) that maintains the proper directory structure and excludes Python cache artifacts.
+2. **Package** the skill if validation passes, creating a zip file named after the skill (e.g., `my-skill.zip`) that maintains the proper directory structure and excludes Python cache artifacts and `evals/`.
 
 If validation fails, the script will report the errors and exit without creating a package. Fix any validation errors and run the packaging command again.
 
 Treat this validator as a structural gate, not proof that the skill improves agent behavior.
 
-### Step 6: Iterate
+### Step 6: Test and Iterate
 
-After testing the skill, users may request improvements. Often this happens right after using the skill, with fresh context of how the skill performed.
+Add test cases for skills with objectively checkable outputs (file transforms,
+data extraction, code generation, fixed workflow steps); skills with subjective
+outputs (writing style, art) often do not need them. Suggest the default based
+on the skill type and let the user decide.
+
+When testing a skill, follow this loop (see `references/evaluations.md` for the
+`evals/cases.json` format, check kinds, isolation steps, and verdict rule):
+
+1. **Write cases before changing the skill.** Save `evals/cases.json` and any
+   input files before improving the skill so checks reflect what the user asked
+   for rather than the outcome of a run.
+2. **Run both sides identically in fresh blind contexts.** Start each run in a
+   fresh helper or fresh conversation that does not see `evals/`, checks, or
+   expected results. Give both sides the same prompt and input files in neutral
+   empty folders outside the checkout, with at least 4 runs per case per side
+   (`without-skill` vs `with-skill`, or `old` vs `new`). Hand the `with-skill`
+   side a copy of the skill without `evals/`, and confirm the skill is absent
+   on `without-skill`. Where neither helpers nor fresh conversations exist,
+   prepare the folders and prompts for the user to run. Keep results outside
+   the skill folder (in Universal Agents, edit and test against a draft folder
+   in the task folder because installed skills are read-only), write `meta.json`
+   after each run ends, and score with `scripts/score_evals.py`
+   (`--allow-scripts` only after checking any check scripts).
+3. **Review results with a person and iterate.** Automated checks catch
+   regressions and compare against baseline, not every quality flaw; read the
+   scorer report, outputs, and transcripts with the user before changing the
+   skill. Apply improvements, rerun the frozen cases against baseline, and
+   repeat until the user is happy, feedback is empty, or progress stalls.
 
 ## Improving the skill
-
-This is the heart of the loop. You've run the test cases, the user has reviewed the results, and now you need to make the skill better based on their feedback.
 
 ### How to think about improvements
 
 1. **Generalize from the feedback.** The goal is to create a skill that can be used consistently across many different prompts. Initially, you and the user are iterating on only a few examples. The user knows these examples well and it's quick for them to assess new outputs. But if the skill you and the user are codeveloping works only for those examples, it's useless. You should try branching out and using different metaphors, or recommending different patterns of working to stress-test the skill.
 
-2. **Keep the prompt lean.** Remove things that are reduntant. Make sure to read the transcripts, not just the final outputs — if it looks like the skill is making the process unproductive, you can suggest to the user getting rid of the parts of the skill that seem unnecessary.
+2. **Keep the prompt lean.** Remove things that are redundant. Make sure to read the transcripts, not just the final outputs — if it looks like the skill is making the process unproductive, you can suggest to the user getting rid of the parts of the skill that seem unnecessary.
 
 3. **Explain the reasoning.** Try hard to explain the **why** behind the skill instructions. Today's LLMs are *smart*. They have good theory of mind and when given a good harness can go beyond rote instructions and act with understanding and logic. Even if the initial input from the user is terse, try to actually understand the task and transmit this understanding into the instructions.
 
-### The iteration loop
-
-After improving the skill:
-
-1. Apply your improvements to the skill
-2. Rerun any test cases that may have been created. For test cases specifically, you need to establish a baseline against which improvements can be measured
-3. Review the results and compare to baseline
-4. Let the user review results and baseline comparison
-5. Read the new feedback, improve again, repeat
-
-Keep going until:
-- The user says they're happy
-- The feedback is all empty (everything looks good)
-- You're not making meaningful progress
-
 ### Description Optimization
 
-The description field in SKILL.md frontmatter is the primary mechanism that determines whether an Agent invokes a skill. After creating or improving a skill, offer to optimize the description for better triggering accuracy.
+The description field in SKILL.md frontmatter is the primary mechanism that determines whether an Agent invokes a skill. After creating or improving a skill, offer to optimize the description for better triggering accuracy using the manual trigger-prompt check in `references/evaluations.md`.

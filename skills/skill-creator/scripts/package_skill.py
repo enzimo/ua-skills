@@ -20,10 +20,11 @@ PYTHON_CACHE_SUFFIXES = {".pyc", ".pyo"}
 
 
 def should_package(file_path, skill_path):
-    """Exclude interpreter caches that never belong in a skill archive."""
+    """Exclude interpreter caches and author-only evals from a skill archive."""
     relative_path = file_path.relative_to(skill_path)
     return (
-        "__pycache__" not in relative_path.parts
+        relative_path.parts[0] != "evals"
+        and "__pycache__" not in relative_path.parts
         and file_path.suffix not in PYTHON_CACHE_SUFFIXES
     )
 

@@ -32,6 +32,7 @@ reading offloaded JSON results directly via
 - **Skill Validation:** `python skills/skill-creator/scripts/quick_validate.py skills/<skill-name>`
 - **Skill Initialization:** `python skills/skill-creator/scripts/init_skill.py <skill-name> --path skills/ [--resources scripts,references,assets] [--examples]`
 - **Skill Packaging:** `python skills/skill-creator/scripts/package_skill.py skills/<skill-name>`
+- **Skill Evaluation Scoring:** `python skills/skill-creator/scripts/score_evals.py skills/<skill-name> <results-dir> [--allow-scripts]`
 - **Skill-Creator Tests:** `python -m unittest tests.test_skill_creator -v`
 - **Release Tests:** `python -m unittest discover -s tests -v`
 - **Release Build:** `python scripts/build_release.py --tag v$(cat VERSION)`
@@ -202,7 +203,7 @@ downgrade a selected model's failed assessment to a passing static-only plan.
 
 - **Process Rules:**
   - **No Fixes Without Root Cause First:** Never apply symptom-focused patches. Trace data flow to the original trigger and write reproducing test cases.
-  - **Behavioral Skill Verification:** Treat `quick_validate.py` as a structural gate only. Compare observable task outcomes for substantial skill revisions and prefer evidence from real successful and failed trajectories over generic advice.
+  - **Behavioral Skill Verification:** Treat `quick_validate.py` as a structural gate only. Compare observable task outcomes for substantial skill revisions using `evals/cases.json` and `skills/skill-creator/scripts/score_evals.py` (see `skills/skill-creator/references/evaluations.md`, with `skills/single-page-site/evals/cases.json` as a catalog example; `evals/` is validated before packaging and excluded from skill and release ZIP archives).
   - **Documentation Sync:** Always update `README.md`, `CLAUDE.md`, and `AGENTS.md` after making changes to the project to reflect the latest state.
   - **Credential Handling:** For skills that use credentials, instruct agents to check hydrated CLI/runtime auth, environment variables, secret-file mounts, or credential stores before asking for new credentials. Never instruct agents to request secrets in chat; direct users to the runtime credential collection form when new credentials are required.
   - **Authorization Wording:** In user-facing replies, name the concrete server,
