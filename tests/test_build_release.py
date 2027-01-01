@@ -59,6 +59,23 @@ class ReleaseBuildTests(unittest.TestCase):
                     ["sample-skill/SKILL.md", "sample-skill/scripts/helper.py"],
                 )
 
+    def test_skill_archives_exclude_evals_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "sample-skill"
+            (skill / "evals" / "files").mkdir(parents=True)
+            (skill / "SKILL.md").write_text(
+                "---\nname: sample-skill\ndescription: Sample skill.\n---\n",
+                encoding="utf-8",
+            )
+            (skill / "evals" / "evals.json").write_text('{"version": 1}\n', encoding="utf-8")
+            (skill / "evals" / "files" / "sample.txt").write_text("hi\n", encoding="utf-8")
+
+            archive_path = root / "sample-skill.zip"
+            BUILD_RELEASE.archive_skill(skill, archive_path)
+            with zipfile.ZipFile(archive_path) as archive:
+                self.assertEqual(archive.namelist(), ["sample-skill/SKILL.md"])
+
     def test_script_skills_exclude_bytecode_after_imports(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("skill-creator", "coder-critic-team"):

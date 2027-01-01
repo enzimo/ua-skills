@@ -23,10 +23,11 @@ PYTHON_CACHE_SUFFIXES = {".pyc", ".pyo"}
 
 
 def should_package(source: Path, skill: Path) -> bool:
-    """Exclude Python bytecode caches that never belong in a skill archive."""
+    """Exclude Python bytecode caches and author-only evals from a skill archive."""
     relative = source.relative_to(skill)
     return (
-        "__pycache__" not in relative.parts
+        relative.parts[0] != "evals"
+        and "__pycache__" not in relative.parts
         and source.suffix not in PYTHON_CACHE_SUFFIXES
     )
 

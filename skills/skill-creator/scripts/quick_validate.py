@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run structural validation for a skill package."""
 
+import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -167,6 +168,36 @@ def oversized_section(skill_path):
     return None
 
 
+def _load_score_evals():
+    """Load sibling score_evals.py without mutating sys.path."""
+    if "score_evals" in sys.modules:
+        return sys.modules["score_evals"]
+    path = Path(__file__).resolve().with_name("score_evals.py")
+    spec = importlib.util.spec_from_file_location("score_evals", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["score_evals"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_optional_evals(skill_path):
+    """Validate evals/evals.json when present; reject escaping or broken evals links."""
+    evals_dir = skill_path / "evals"
+    if not (evals_dir.exists() or evals_dir.is_symlink()):
+        return None
+    se = _load_score_evals()
+    try:
+        resolved = se.resolve_contained_path(skill_path, "evals", "evals", must_exist=True)
+        if not resolved.is_dir():
+            return "Invalid evals: expected a directory"
+        evals_file = evals_dir / "evals.json"
+        if evals_file.exists() or evals_file.is_symlink():
+            se.load_evals_file(skill_path)
+    except se.EvalValidationError as exc:
+        return f"Invalid evals/evals.json: {exc}"
+    return None
+
+
 def validate_skill(skill_path):
     """Validate package structure and reject unfinished generated content."""
     skill_path = Path(skill_path)
@@ -213,6 +244,10 @@ def validate_skill(skill_path):
     oversized = oversized_section(skill_path)
     if oversized:
         return False, oversized
+
+    evals_error = validate_optional_evals(skill_path)
+    if evals_error:
+        return False, evals_error
 
     return True, "Skill is valid"
 

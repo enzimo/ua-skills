@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -20,6 +21,8 @@ def load_module(name: str, path: Path):
 
 
 INIT_SKILL = load_module("init_skill", SCRIPTS / "init_skill.py")
+SCORE_EVALS = load_module("score_evals", SCRIPTS / "score_evals.py")
+sys.modules["score_evals"] = SCORE_EVALS
 QUICK_VALIDATE = load_module("quick_validate", SCRIPTS / "quick_validate.py")
 sys.modules["quick_validate"] = QUICK_VALIDATE
 PACKAGE_SKILL = load_module("package_skill", SCRIPTS / "package_skill.py")
@@ -281,6 +284,316 @@ Reproduce the alert, isolate the failing component, restore service, and verify 
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("skills/skill-creator/scripts/package_skill.py", proc.stdout)
         self.assertNotIn("utils/package_skill.py", proc.stdout)
+
+    def test_packager_excludes_evals_and_blocks_invalid_evals(self):
+        with (
+            tempfile.TemporaryDirectory() as root_dir,
+            tempfile.TemporaryDirectory() as output_dir,
+        ):
+            skill_dir = Path(root_dir) / "sample-skill"
+            (skill_dir / "evals" / "files").mkdir(parents=True)
+            (skill_dir / "references").mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: sample-skill\ndescription: Sample skill.\n---\n\n# Sample\n",
+                encoding="utf-8",
+            )
+            (skill_dir / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+            (skill_dir / "evals" / "files" / "input.txt").write_text("hello\n", encoding="utf-8")
+            (skill_dir / "evals" / "evals.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "cases": [
+                            {
+                                "id": "case-1",
+                                "prompt": "Summarize input.txt",
+                                "files": ["evals/files/input.txt"],
+                                "checks": [{"type": "answer_contains", "text": "hello"}],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            archive_path = PACKAGE_SKILL.package_skill(skill_dir, output_dir)
+            self.assertIsNotNone(archive_path)
+            with zipfile.ZipFile(archive_path) as archive:
+                self.assertEqual(
+                    archive.namelist(),
+                    ["sample-skill/SKILL.md", "sample-skill/references/guide.md"],
+                )
+
+            (skill_dir / "evals" / "evals.json").write_text(
+                json.dumps({"version": 1, "cases": [], "bogus": True}),
+                encoding="utf-8",
+            )
+            self.assertIsNone(PACKAGE_SKILL.package_skill(skill_dir, output_dir))
+
+
+class EvalValidationAndPathContainmentTests(unittest.TestCase):
+    def make_skill(self, root: Path, name: str = "sample-skill") -> Path:
+        skill_dir = root / name
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Sample skill.\n---\n\n# Sample\n",
+            encoding="utf-8",
+        )
+        return skill_dir
+
+    def test_valid_evals_file_with_all_check_types_passes_validator_and_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.make_skill(Path(tmp))
+            (skill_dir / "evals" / "files").mkdir(parents=True)
+            (skill_dir / "evals" / "scripts").mkdir(parents=True)
+            (skill_dir / "evals" / "files" / "brief.txt").write_text("data\n", encoding="utf-8")
+            (skill_dir / "evals" / "scripts" / "check.py").write_text("print('ok')\n", encoding="utf-8")
+            evals_data = {
+                "version": 1,
+                "cases": [
+                    {
+                        "id": "case-all_1",
+                        "prompt": "Build report.json from brief.txt",
+                        "files": ["evals/files/brief.txt"],
+                        "checks": [
+                            {"type": "file_exists", "path": "report.json"},
+                            {"type": "answer_contains", "text": "done"},
+                            {"type": "answer_not_contains", "text": "TODO"},
+                            {"type": "file_contains", "path": "report.json", "text": "ok"},
+                            {"type": "file_not_contains", "path": "report.json", "text": "ERR"},
+                            {
+                                "type": "json_values",
+                                "path": "report.json",
+                                "values": {"status": "ok", "items.0.count": 2},
+                            },
+                            {"type": "script", "path": "evals/scripts/check.py"},
+                        ],
+                    }
+                ],
+                "triggers": {
+                    "should_trigger": ["Build a report from brief.txt"],
+                    "should_not_trigger": ["Write a haiku about snow"],
+                },
+            }
+            (skill_dir / "evals" / "evals.json").write_text(
+                json.dumps(evals_data), encoding="utf-8"
+            )
+
+            loaded = SCORE_EVALS.load_evals_file(skill_dir)
+            self.assertEqual(loaded["cases"][0]["id"], "case-all_1")
+            valid, msg = QUICK_VALIDATE.validate_skill(skill_dir)
+            self.assertTrue(valid, msg)
+
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "quick_validate.py"), str(skill_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_invalid_evals_fields_are_refused_naming_the_field(self):
+        base_case = {
+            "id": "case-1",
+            "prompt": "Do the task",
+            "checks": [{"type": "answer_contains", "text": "ok"}],
+        }
+        invalid_cases = [
+            ("top_not_dict", ["bad"], "top level"),
+            ("unknown_top_key", {"version": 1, "cases": [base_case], "extra_key": 1}, "extra_key"),
+            ("missing_cases", {"version": 1}, "cases"),
+            ("bool_version", {"version": True, "cases": [base_case]}, "version"),
+            ("wrong_version", {"version": 2, "cases": [base_case]}, "version"),
+            ("empty_cases", {"version": 1, "cases": []}, "cases"),
+            (
+                "unknown_case_field",
+                {"version": 1, "cases": [{**base_case, "bogus": 1}]},
+                "bogus",
+            ),
+            (
+                "bad_case_id",
+                {"version": 1, "cases": [{**base_case, "id": "Bad ID"}]},
+                "cases[0].id",
+            ),
+            (
+                "duplicate_case_id",
+                {"version": 1, "cases": [base_case, base_case]},
+                "duplicate case id",
+            ),
+            (
+                "empty_prompt",
+                {"version": 1, "cases": [{**base_case, "prompt": "   "}]},
+                "cases[0].prompt",
+            ),
+            (
+                "missing_input_file",
+                {"version": 1, "cases": [{**base_case, "files": ["evals/files/missing.txt"]}]},
+                "cases[0].files[0]",
+            ),
+            (
+                "empty_checks",
+                {"version": 1, "cases": [{**base_case, "checks": []}]},
+                "cases[0].checks",
+            ),
+            (
+                "unsupported_check_type",
+                {"version": 1, "cases": [{**base_case, "checks": [{"type": "llm_judge"}]}]},
+                "cases[0].checks[0].type",
+            ),
+            (
+                "removed_label_field",
+                {
+                    "version": 1,
+                    "cases": [
+                        {**base_case, "checks": [{"type": "answer_contains", "text": "ok", "label": "x"}]}
+                    ],
+                },
+                "label",
+            ),
+            (
+                "removed_case_sensitive_field",
+                {
+                    "version": 1,
+                    "cases": [
+                        {
+                            **base_case,
+                            "checks": [{"type": "answer_contains", "text": "ok", "case_sensitive": False}],
+                        }
+                    ],
+                },
+                "case_sensitive",
+            ),
+            (
+                "removed_script_args_field",
+                {
+                    "version": 1,
+                    "cases": [
+                        {
+                            **base_case,
+                            "checks": [{"type": "script", "path": "SKILL.md", "args": ["--flag"]}],
+                        }
+                    ],
+                },
+                "args",
+            ),
+            (
+                "bad_json_values_dot_path",
+                {
+                    "version": 1,
+                    "cases": [
+                        {
+                            **base_case,
+                            "checks": [
+                                {"type": "json_values", "path": "out.json", "values": {"a..b": 1}}
+                            ],
+                        }
+                    ],
+                },
+                "cases[0].checks[0].values",
+            ),
+            (
+                "empty_triggers_object",
+                {"version": 1, "cases": [base_case], "triggers": {}},
+                "triggers",
+            ),
+            (
+                "unknown_triggers_key",
+                {"version": 1, "cases": [base_case], "triggers": {"other": ["hi"]}},
+                "other",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.make_skill(Path(tmp))
+            (skill_dir / "evals").mkdir()
+            for label, payload, expected in invalid_cases:
+                with self.subTest(label=label):
+                    (skill_dir / "evals" / "evals.json").write_text(
+                        json.dumps(payload), encoding="utf-8"
+                    )
+                    valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
+                    self.assertFalse(valid, f"{label} unexpectedly passed")
+                    self.assertIn(expected, message)
+
+            # Non-standard JSON constant (NaN) is refused.
+            (skill_dir / "evals" / "evals.json").write_text(
+                '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
+                '"checks": [{"type": "json_values", "path": "a.json", "values": {"x": NaN}}]}]}',
+                encoding="utf-8",
+            )
+            valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
+            self.assertFalse(valid)
+            self.assertIn("NaN", message)
+
+    def test_path_containment_and_symlink_escapes_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = root / "secret.txt"
+            outside.write_text("secret\n", encoding="utf-8")
+            outside_dir = root / "outside_evals"
+            outside_dir.mkdir()
+
+            skill_dir = self.make_skill(root)
+            (skill_dir / "evals" / "files").mkdir(parents=True)
+            (skill_dir / "evals" / "files" / "real.txt").write_text("ok\n", encoding="utf-8")
+            (skill_dir / "evals" / "files" / "escape.txt").symlink_to(outside)
+            (skill_dir / "evals" / "files" / "broken_escape.txt").symlink_to(root / "missing.txt")
+            (skill_dir / "evals" / "files" / "to_root").symlink_to(skill_dir)
+            (skill_dir / "evals" / "files" / "inside_link.txt").symlink_to(
+                skill_dir / "evals" / "files" / "real.txt"
+            )
+
+            # Symlink staying inside skill folder is allowed.
+            resolved = SCORE_EVALS.resolve_contained_path(
+                skill_dir, "evals/files/inside_link.txt", "f", must_exist=True, expect_file=True
+            )
+            self.assertEqual(resolved, (skill_dir / "evals" / "files" / "real.txt").resolve())
+
+            for bad_path in (
+                "",
+                "../secret.txt",
+                "evals/../../secret.txt",
+                "/etc/passwd",
+                "evals\\files\\real.txt",
+                "C:secret.txt",
+                "evals/files/bad\x00name.txt",
+                "evals//files/real.txt",
+                "evals/files/escape.txt",
+                "evals/files/broken_escape.txt",
+                "evals/files/to_root",
+            ):
+                with self.subTest(bad_path=bad_path):
+                    with self.assertRaises(SCORE_EVALS.EvalValidationError):
+                        SCORE_EVALS.resolve_contained_path(skill_dir, bad_path, "test_field")
+
+            # Escaping evals/evals.json symlink fails quick_validate.
+            (skill_dir / "evals" / "evals.json").symlink_to(outside)
+            valid, msg = QUICK_VALIDATE.validate_skill(skill_dir)
+            self.assertFalse(valid)
+            self.assertIn("escapes", msg)
+
+            # Escaping top-level evals symlink fails quick_validate (in-process and CLI).
+            skill2 = self.make_skill(root, "escape-evals-dir")
+            (skill2 / "evals").symlink_to(outside_dir)
+            valid, msg = QUICK_VALIDATE.validate_skill(skill2)
+            self.assertFalse(valid)
+            self.assertIn("escapes", msg)
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "quick_validate.py"), str(skill2)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("escapes", proc.stdout)
+
+            # Regular file named evals fails quick_validate.
+            skill3 = self.make_skill(root, "file-evals")
+            (skill3 / "evals").write_text("not a dir", encoding="utf-8")
+            valid, msg = QUICK_VALIDATE.validate_skill(skill3)
+            self.assertFalse(valid)
+            self.assertIn("directory", msg)
 
 
 if __name__ == "__main__":
