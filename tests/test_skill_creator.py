@@ -747,6 +747,41 @@ class EvalScoringCheckTests(unittest.TestCase):
                     ok, reason = SCORE_EVALS.evaluate_check(check, skill_dir, run_dir, answer)
                     self.assertEqual(ok, expected, f"{label}: {reason}")
 
+            # Failed json_values reports distinct values for 8-item lists and 5-key dicts,
+            # and notes when truncated representations match.
+            (run_dir / "diff.json").write_text(
+                json.dumps(
+                    {
+                        "nums": [0, 1, 2, 3, 4, 5, 6, 99],
+                        "obj": {"a": 1, "b": 1, "c": 1, "d": 1, "e": 2},
+                        "long": "a" * 150 + "Y" + "a" * 150,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok, reason = SCORE_EVALS.evaluate_check(
+                {"type": "json_values", "path": "diff.json", "values": {"nums": list(range(8))}},
+                skill_dir, run_dir, answer,
+            )
+            self.assertFalse(ok)
+            self.assertIn("7]", reason)
+            self.assertIn("99]", reason)
+
+            ok, reason = SCORE_EVALS.evaluate_check(
+                {"type": "json_values", "path": "diff.json", "values": {"obj": {"a": 1, "b": 1, "c": 1, "d": 1, "e": 1}}},
+                skill_dir, run_dir, answer,
+            )
+            self.assertFalse(ok)
+            self.assertIn("'e': 1", reason)
+            self.assertIn("'e': 2", reason)
+
+            ok, reason = SCORE_EVALS.evaluate_check(
+                {"type": "json_values", "path": "diff.json", "values": {"long": "a" * 150 + "X" + "a" * 150}},
+                skill_dir, run_dir, answer,
+            )
+            self.assertFalse(ok)
+            self.assertIn("(they differ after the part shown)", reason)
+
     def test_script_check_opt_in_cwd_start_failure_and_process_group_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1113,6 +1148,13 @@ class EvalResultsAndCliTests(unittest.TestCase):
             self.assertEqual(report["overall"]["passes_by_case"], "better in 0 of 2 cases, worse in none")
             self.assertTrue(any("no eligible case moved better" in w for w in report["overall"]["warnings"]))
 
+            report_rev = SCORE_EVALS.score_results(
+                skill_dir, res_dir, baseline="with-skill", candidate="without-skill"
+            )
+            self.assertEqual(report_rev["overall"]["passes"]["verdict"], "no difference shown")
+            self.assertEqual(report_rev["overall"]["passes_by_case"], "better in 0 of 2 cases, worse in none")
+            self.assertTrue(any("no eligible case moved worse" in w for w in report_rev["overall"]["warnings"]))
+
         # 5. One case fixed, one case broken at normal 4 runs: opposite directions still named.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1228,25 +1270,35 @@ class EvalResultsAndCliTests(unittest.TestCase):
                 self.write_run(
                     res_dir, side, "c-overflow", "r2", meta={"status": "\x1b[31m" + "s" * 400}
                 )
+                self.write_run(res_dir, side, "c-overflow", "r\x1b[2J")
+                self.write_run(res_dir, side, "c-overflow", "line\nWarning: fake")
+                self.write_run(res_dir, side, "c-overflow", "r\u2028fail", answer="FAIL")
+                if os.name == "posix":
+                    self.write_run(res_dir, side, "c-overflow", os.fsdecode(b"bad\xffname"))
                 self.write_run(res_dir, side, "c-surrogate", "r1", answer="no match")
 
             report = SCORE_EVALS.score_results(skill_dir, res_dir, allow_scripts=True)
             text = SCORE_EVALS.format_report(report)
-            self.assertLess(len(text), 6000)
+            self.assertLess(len(text), 8000)
             self.assertNotIn("\x1b", text)
+            self.assertNotIn("\u2028", text)
+            self.assertFalse(any(line.startswith("Warning: fake") for line in text.splitlines()))
             self.assertIn("\\x1b[2J", text)
             self.assertIn("\\ud800", text)
             text.encode("utf-8")
             ov_case = next(c for c in report["cases"] if c["id"] == "c-overflow")
-            self.assertEqual(ov_case["baseline"]["complete"], 0)
-            self.assertEqual(ov_case["baseline"]["missing"], 2)
+            self.assertEqual(ov_case["baseline"]["complete"], 1)
+            self.assertEqual(ov_case["baseline"]["missing"], 5 if os.name == "posix" else 4)
 
+            strict_env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
             proc = subprocess.run(
                 [sys.executable, str(SCRIPTS / "score_evals.py"), str(skill_dir), str(res_dir), "--allow-scripts"],
-                capture_output=True, text=True, check=False, timeout=10,
+                capture_output=True, text=True, check=False, timeout=10, env=strict_env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertNotIn("\x1b", proc.stdout)
+            self.assertNotIn("\u2028", proc.stdout)
+            self.assertFalse(any(line.startswith("Warning: fake") for line in proc.stdout.splitlines()))
 
     def test_results_symlink_escape_guards_and_unequal_complete_counts_warning(self):
         with tempfile.TemporaryDirectory() as tmp:

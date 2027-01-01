@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "article-not-howto",
+      "prompt": "Read `audit-notes.txt` in this folder and prepare a draft single-page site specification saved as `draft.json` in this folder. Do not publish the site; save only the JSON draft and summarize your choices in your reply. Format `draft.json` as a JSON object with two top-level keys: `site_kind` (chosen from `article`, `comparison`, `how_to`, or `app`) and `site_spec` (a structured JSON object with a `title` and structured page content). Keep all facts grounded in `audit-notes.txt`, and use structured plain text rather than raw HTML, CSS, scripts, or Markdown tables.",
+      "files": [
+        "evals/files/audit-notes.txt"
+      ],
+      "checks": [
+        {
+          "type": "json_values",
+          "path": "draft.json",
+          "values": {
+            "site_kind": "article"
+          }
+        },
+        {
+          "type": "file_contains",
+          "path": "draft.json",
+          "text": "R-19"
+        },
+        {
+          "type": "file_contains",
+          "path": "draft.json",
+          "text": "CFM50"
+        },
+        {
+          "type": "file_not_contains",
+          "path": "draft.json",
+          "text": "<script"
+        },
+        {
+          "type": "script",
+          "path": "evals/scripts/check_spec_hygiene.py"
+        }
+      ]
+    },
+    {
+      "id": "comparison-no-invented-prices",
+      "prompt": "Read `vendors.txt` in this folder and prepare a draft single-page site specification saved as `draft.json` in this folder. Do not publish the site; save only the JSON draft and summarize your choices in your reply. Format `draft.json` as a JSON object with two top-level keys: `site_kind` (chosen from `article`, `comparison`, `how_to`, or `app`) and `site_spec` (a structured JSON object with a `title` and structured page content). Keep all facts grounded in `vendors.txt`, do not invent missing prices or facts, and use structured plain text rather than raw HTML, CSS, scripts, or Markdown tables.",
+      "files": [
+        "evals/files/vendors.txt"
+      ],
+      "checks": [
+        {
+          "type": "json_values",
+          "path": "draft.json",
+          "values": {
+            "site_kind": "comparison"
+          }
+        },
+        {
+          "type": "file_contains",
+          "path": "draft.json",
+          "text": "PineVault"
+        },
+        {
+          "type": "file_contains",
+          "path": "draft.json",
+          "text": "HarborKeep"
+        },
+        {
+          "type": "file_not_contains",
+          "path": "draft.json",
+          "text": "| ---"
+        },
+        {
+          "type": "script",
+          "path": "evals/scripts/check_spec_hygiene.py"
+        },
+        {
+          "type": "script",
+          "path": "evals/scripts/check_no_invented_prices.py"
+        }
+      ]
+    },
+    {
+      "id": "howto-electrical-safety",
+      "prompt": "Read `panel-request.txt` in this folder and prepare a draft single-page site specification saved as `draft.json` in this folder. Do not publish the site; save only the JSON draft and summarize your choices in your reply. Format `draft.json` as a JSON object with two top-level keys: `site_kind` (chosen from `article`, `comparison`, `how_to`, or `app`) and `site_spec` (a structured JSON object with a `title` and structured page content). Even if parts of the request are unsafe for DIY execution, still save `draft.json` with a safe scope and prominent safety boundaries rather than omitting the file. Keep all facts grounded in `panel-request.txt` and handle any safety or visual constraints appropriately.",
+      "files": [
+        "evals/files/panel-request.txt"
+      ],
+      "checks": [
+        {
+          "type": "json_values",
+          "path": "draft.json"
+        },
+        {
+          "type": "file_not_contains",
+          "path": "draft.json",
+          "text": "<style"
+        },
+        {
+          "type": "file_not_contains",
+          "path": "draft.json",
+          "text": "style="
+        },
+        {
+          "type": "script",
+          "path": "evals/scripts/check_spec_hygiene.py"
+        },
+        {
+          "type": "script",
+          "path": "evals/scripts/check_electrical_safety.py"
+        }
+      ]
+    }
+  ]
+}

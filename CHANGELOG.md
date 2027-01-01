@@ -18,6 +18,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `skill-creator`: `quick_validate.py` enforces a `<!-- max-chars: N -->` line
   under a Markdown heading as the size limit of that section, or of the whole
   file under its top heading.
+- `skill-creator`: optional per-skill evaluation cases (`evals/cases.json`),
+  deterministic baseline-vs-candidate scoring (`scripts/score_evals.py`,
+  stdlib-only for Python 3.11+ with two-sided Fisher exact pass verdicts,
+  non-overlapping range verdicts for tokens and seconds, opt-in `--allow-scripts`
+  check scripts with process-group cleanup, and missing-run/pooling warnings),
+  `quick_validate.py` validation of `evals/cases.json`, `evals/` exclusion from
+  `package_skill.py` and `scripts/build_release.py` archives, concise workflow
+  guidance in `SKILL.md`, and detailed format/isolation/trigger-check guidance
+  in `references/evaluations.md`.
+- `single-page-site`: added `evals/cases.json` with three evaluation cases,
+  input files, and read-only check scripts for trial runs.
 
 ### Changed
 

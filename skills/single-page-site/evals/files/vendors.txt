@@ -1,0 +1,23 @@
+Cloud Backup Options for Acme Studio (12-person design team)
+
+Requirements:
+- Daily encrypted backups for macOS and Linux workstations
+- At least 30 days of version history
+- Clear side-by-side comparison for the studio partners to decide
+
+Option 1: PineVault
+- Storage: 5 TB pooled across the team
+- Version history: 90 days
+- Platforms: macOS, Windows, Linux CLI
+- Encryption: Client-side key option available
+- Tradeoff: Linux client has no graphical interface
+
+Option 2: HarborKeep
+- Storage: 10 TB pooled across the team
+- Version history: 30 days on the standard plan
+- Platforms: macOS, Windows, Linux desktop app
+- Encryption: Managed encryption keys only
+- Tradeoff: Shorter default version history than PineVault
+
+Open gap:
+- Current monthly per-seat prices for PineVault and HarborKeep have not been confirmed yet. Do not guess or invent prices.

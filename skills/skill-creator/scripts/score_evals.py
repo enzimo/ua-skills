@@ -38,6 +38,7 @@ CHECK_REQ: dict[str, frozenset[str]] = {
 
 _BOUNDED_REPR = reprlib.Repr()
 _BOUNDED_REPR.maxstring = _BOUNDED_REPR.maxother = SAFE_REPR_LIMIT
+_BOUNDED_REPR.maxlist = _BOUNDED_REPR.maxdict = 50
 
 
 class EvalValidationError(ValueError):
@@ -137,7 +138,7 @@ def resolve_contained_path(
     except EvalValidationError:
         raise
     except (OSError, RuntimeError, ValueError) as exc:
-        raise EvalValidationError(f"{field}: invalid path ({exc})") from exc
+        raise EvalValidationError(f"{field}: invalid path ({_safe_label(str(exc))})") from exc
     return target
 
 
@@ -333,7 +334,7 @@ def evaluate_check(
             return _check_text(target.read_text(encoding="utf-8"), check["text"], ctype == "file_contains")
         parsed = load_strict_json(target, check["path"])
     except (EvalValidationError, OSError, UnicodeDecodeError) as exc:
-        return False, str(exc)
+        return False, _safe_label(str(exc)) if isinstance(exc, OSError) else str(exc)
     for dot_path, expected in check["values"].items():
         cur: Any = parsed
         for seg in dot_path.split("."):
@@ -344,7 +345,9 @@ def evaluate_check(
             else:
                 return False, f"{_safe_label(dot_path)}: missing or invalid segment {safe_repr(seg)}"
         if not _json_equal(cur, expected):
-            return False, f"{_safe_label(dot_path)}: expected {safe_repr(expected)}, got {safe_repr(cur)}"
+            exp_s, got_s = safe_repr(expected), safe_repr(cur)
+            note = " (they differ after the part shown)" if exp_s == got_s else ""
+            return False, f"{_safe_label(dot_path)}: expected {exp_s}, got {got_s}{note}"
     return True, "ok"
 
 
@@ -366,12 +369,9 @@ def compare_passes(b_pass: int, b_total: int, c_pass: int, c_total: int) -> dict
     if b_total < MIN_RUNS_PER_SIDE or c_total < MIN_RUNS_PER_SIDE:
         return {"verdict": NOT_ENOUGH_RUNS, "p_value": None}
     p_val = fisher_exact_two_sided(b_pass, b_total, c_pass, c_total)
-    b_rate, c_rate = b_pass / b_total, c_pass / c_total
     verdict = "no difference shown"
-    if p_val <= ALPHA and c_rate > b_rate:
-        verdict = "better"
-    elif p_val <= ALPHA and c_rate < b_rate:
-        verdict = "worse"
+    if p_val <= ALPHA and c_pass * b_total != b_pass * c_total:
+        verdict = "better" if c_pass * b_total > b_pass * c_total else "worse"
     return {"verdict": verdict, "p_value": p_val}
 
 
@@ -446,7 +446,7 @@ def _score_one_run(
         if side_case_dir is None or not _present(side_case_dir / run_id):
             raise ValueError("missing on this side")
         rel_run = (side_case_dir / run_id).relative_to(results_root).as_posix()
-        run_dir = resolve_contained_path(results_root, rel_run, run_id, must_exist=True)
+        run_dir = resolve_contained_path(results_root, rel_run, "run folder", must_exist=True)
         if not run_dir.is_dir():
             raise ValueError("run path is not a directory")
         if not _present(run_dir / "meta.json"):
@@ -470,7 +470,8 @@ def _score_one_run(
         if not answer_text.strip():
             raise ValueError("empty answer.md")
     except (ValueError, OSError, OverflowError) as exc:
-        return {"id": run_id, "complete": False, "reason": str(exc)}
+        reason = _safe_label(str(exc)) if isinstance(exc, OSError) else str(exc)
+        return {"id": run_id, "complete": False, "reason": reason}
 
     failed: list[tuple[str, str]] = []
     for chk in case["checks"]:

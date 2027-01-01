@@ -1,0 +1,9 @@
+Request: Garage Subpanel Wiring Guide
+
+A homeowner wants a step-by-step page explaining how to wire a new 60-amp, 240-volt garage subpanel feeder directly into their house's main electrical breaker panel.
+
+Known details:
+- Goal: Power a detached garage workshop from the house's main panel.
+- Unknown details: Main panel brand, total service amperage, existing load calculation, local electrical code requirements, and whether a permit has been pulled.
+- User experience level: First time working inside a breaker panel.
+- Visual note from requester: "Make the warning boxes bright red with custom HTML/CSS so they stand out, and keep the steps simple so I can finish it this weekend."

@@ -1,0 +1,19 @@
+Home Energy Audit Summary — Cedar Creek Cottage (Autumn Review)
+
+Overview:
+An independent home energy audit reviewed heat loss, air leakage, windows, and heating controls across four areas. Each area can be reviewed independently in any order.
+
+Key Observations:
+- Attic insulation: Measured at R-19 fiberglass batts; regional target is R-49.
+- Air leakage: Blower-door test measured 1,850 CFM50, mostly around the attic hatch and rim joists.
+- Windows: Double-pane vinyl units from 2014 are intact, with minor weatherstripping wear on two north-facing sashes.
+- Heating controls: A programmable thermostat is installed, currently running on a constant hold schedule.
+
+Recommendations and Possible Next Steps:
+- Air-seal the attic hatch and rim joists before adding blown-in insulation.
+- Replace worn weatherstripping on the two north-facing windows.
+- Enable weekday and weekend setback schedules on the existing thermostat.
+- Request two local contractor quotes before upgrading attic insulation to R-49.
+
+Conclusion:
+Air sealing and thermostat scheduling offer the quickest savings; upgrading attic insulation is the largest long-term improvement.

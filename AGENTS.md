@@ -181,6 +181,7 @@ downgrade a selected model's failed assessment to a passing static-only plan.
    - Keep names and descriptions concise and discriminating. Test materially revised skills with similar distractors and out-of-scope near-misses when routing quality matters.
    - Create `scripts/`, `references/`, and `assets/` only for a concrete execution role. Request resource directories explicitly from the initializer and load references only when the active procedure needs them.
    - Treat `quick_validate.py` as a structural gate, not proof of behavioral quality. Compare observable outcomes for substantial revisions and preserve success or failure labels when learning from trajectories.
+   - Keep `skill-creator`'s evaluation tooling (`evals/cases.json` schema, `scripts/score_evals.py`, `scripts/quick_validate.py`, `references/evaluations.md`, and `evals/` exclusion in `package_skill.py` and `scripts/build_release.py`) synchronized and stdlib-only for Python 3.11+. `skills/single-page-site/evals/cases.json` provides a reference evaluation suite.
    - Skill instructions must be written in the **imperative/infinitive form**.
    - Frontmatter name must be `hyphen-case`, and description must be in third-person without `<` or `>` characters.
    - For skills that use credentials, instruct agents to check hydrated CLI/runtime auth, environment variables, secret-file mounts, or credential stores before requesting new credentials. Never instruct agents to request secrets in chat; direct users to the runtime credential collection form when new credentials are required.
