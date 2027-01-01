@@ -42,7 +42,8 @@ no unknown fields):
     `true`/`false` differ from `1`/`0`).
   - `script`: `path` to an existing `.py` or executable file inside the skill (no `args`).
     Runs only with `--allow-scripts`, with `shell=False`, `cwd` set to the run folder,
-    `-E -s` and a clean environment for `.py` scripts, a timeout (`--script-timeout`,
+    `-E -s` for `.py` scripts, a clean environment (removing `PYTHON*`, `LD_*`,
+    `DYLD_*`, and relative `PATH` entries), a timeout (`--script-timeout`,
     default `10`s), and process-group cleanup on every exit. Exit `0` passes and `1`
     (or other non-zero) fails; `126`, `127`, or failure to start stops scoring with
     exit `2`. A crash inside a check script also exits `1` and counts as a failed run,
@@ -83,7 +84,8 @@ only the skill knows) out of `cases.json` and report them separately.
    paired attempt the same run id on both sides (`run-1`, `run-2`, ...). Where
    neither helpers nor fresh chats exist, prepare the folders and prompts and ask
    the person to run each side in fresh chats and save the outputs.
-5. After each run finishes, copy its folder to `<results>/<side>/<case-id>/<run-id>/`,
+5. After each run finishes, copy its folder to `<results>/<side>/<case-id>/<run-id>/`
+   (leave out environments such as `.venv`, whose links leave the folder),
    save the reply in `answer.md`, and write `meta.json` yourself (never let the
    helper write it): `{"status": "ok"}`, plus optional measured `tokens`
    (non-negative int), `seconds` (non-negative finite number; never estimate),
@@ -91,11 +93,12 @@ only the skill knows) out of `cases.json` and report them separately.
 6. Before scoring, inspect transcripts (or answers when transcripts are absent):
    confirm every `with-skill` (or `old`/`new`) run actually opened the intended
    `SKILL.md`, and check for reads of `evals/` or of the skill on `without-skill`
-   (state when transcripts cannot be checked). Mark any run that never opened the
-   skill, was contaminated, timed out, or errored non-`"ok"` so it is scored as
-   `missing`. Replace a run only for contamination, timeout, or runtime error on
-   both sides alike: keep the replaced run's folder with its non-`"ok"` status,
-   save the replacement next to it under a new run id, and list every replacement.
+   (state when transcripts cannot be checked). Mark any skill-side run that never
+   opened the skill, or any run that was contaminated, timed out, or errored,
+   non-`"ok"` so it is scored as `missing`. Replace a run only for those four
+   reasons on both sides alike: keep the replaced run's folder with its non-`"ok"`
+   status, save the replacement next to it under a new run id, and list every
+   replacement.
 
 ## Scoring, Verdicts, and Packaging
 

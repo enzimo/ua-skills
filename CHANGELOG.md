@@ -20,10 +20,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file under its top heading.
 - `skill-creator`: optional per-skill evaluation cases (`evals/cases.json`),
   deterministic baseline-vs-candidate scoring (`scripts/score_evals.py`,
-  stdlib-only for Python 3.11+ with two-sided Fisher exact pass verdicts,
-  non-overlapping range verdicts for tokens and seconds, opt-in `--allow-scripts`
-  check scripts with process-group cleanup, and missing-run/pooling warnings),
-  `quick_validate.py` validation of `evals/cases.json`, `evals/` exclusion from
+  stdlib-only for Python 3.11+ with two-sided Fisher exact pass verdicts
+  stratified within cases overall, non-overlapping range verdicts for tokens and
+  seconds, opt-in `--allow-scripts` check scripts with clean environment and
+  process-group cleanup, and missing-run/asymmetry warnings), `quick_validate.py`
+  validation of `evals/cases.json` (Markdown links that leave the skill folder
+  are refused; copy the file into the skill instead), `evals/` exclusion from
   `package_skill.py` and `scripts/build_release.py` archives, concise workflow
   guidance in `SKILL.md`, and detailed format/isolation/trigger-check guidance
   in `references/evaluations.md`.

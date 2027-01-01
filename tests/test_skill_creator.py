@@ -1490,20 +1490,34 @@ class EvalResultsAndCliTests(unittest.TestCase):
             r_loop = self.write_run(res, "with-skill", "c1", "r_loop")
             (r_loop / "a").symlink_to("b")
             (r_loop / "b").symlink_to("a")
-            # Bounce symlink (out -> outside, outside/back.txt -> run/real.txt)
+            # Bounce symlink (single relative link b.txt -> .../outside/back.txt -> run/real.txt)
             r_bounce = self.write_run(res, "with-skill", "c1", "r_bounce")
             (r_bounce / "real.txt").write_text("hi\n", encoding="utf-8")
             (outside / "back.txt").symlink_to(r_bounce / "real.txt")
-            (r_bounce / "out").symlink_to(outside)
+            (r_bounce / "b.txt").symlink_to(os.path.relpath(outside / "back.txt", r_bounce))
+
+            # Unreadable subfolder inside run_dir is reported via os.walk onerror.
+            unreadable_sub = None
+            if os.name == "posix" and os.geteuid() != 0:
+                r_unr = self.write_run(res, "with-skill", "c1", "r_unreadable")
+                unreadable_sub = r_unr / "locked"
+                unreadable_sub.mkdir()
+                unreadable_sub.chmod(0o000)
 
             (res / "without-skill").mkdir(parents=True)
-            report = SCORE_EVALS.score_results(skill, res, allow_scripts=True)
+            try:
+                report = SCORE_EVALS.score_results(skill, res, allow_scripts=True)
+            finally:
+                if unreadable_sub is not None:
+                    unreadable_sub.chmod(0o755)
             self.assertFalse(sentinel.exists(), "Check script executed on a run folder containing invalid symlinks")
             reasons = dict(report["cases"][0]["candidate"]["missing_runs"])
             self.assertIn("escapes", reasons["r_escape"])
             self.assertIn("escapes", reasons["r_self"])
             self.assertIn("symlink", reasons["r_loop"])
             self.assertIn("escapes", reasons["r_bounce"])
+            if unreadable_sub is not None:
+                self.assertIn("unreadable path", reasons["r_unreadable"])
             self.assertEqual(report["cases"][0]["candidate"]["complete"], 0)
 
     def test_hostile_text_table_through_both_clis_including_non_utf8(self):
@@ -1719,6 +1733,64 @@ class EvalResultsAndCliTests(unittest.TestCase):
             self.assertFalse(hijack_marker.exists(), "Run folder shadowed stdlib import via PYTHONPATH")
             self.assertIn("1/1 vs 1/1", proc.stdout)
 
+            # Non-Python shell script: relative PATH entries and LD_*/DYLD_* are removed;
+            # PATH='.' falls back to os.defpath instead of executing a tool in run_dir.
+            if os.name == "posix":
+                sh_chk = skill / "evals" / "scripts" / "chk_env.sh"
+                sh_chk.write_text(
+                    "#!/bin/sh\n"
+                    'echo "PATH=$PATH|LD=$LD_LIBRARY_PATH|DYLD=$DYLD_LIBRARY_PATH"\n'
+                    '[ "$PATH" = "/bin:/usr/bin" ] && [ -z "$LD_LIBRARY_PATH" ] && [ -z "$DYLD_LIBRARY_PATH" ]\n',
+                    encoding="utf-8",
+                )
+                sh_chk.chmod(0o755)
+                (skill / "evals" / "cases.json").write_text(
+                    json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [
+                        {"type": "script", "path": "evals/scripts/chk_env.sh"},
+                    ]}]}),
+                    encoding="utf-8",
+                )
+                proc_env = subprocess.run(
+                    [sys.executable, str(script_path), str(skill), str(res), "--allow-scripts"],
+                    capture_output=True, text=True, check=False, timeout=10,
+                    env={
+                        **os.environ,
+                        "PATH": ".:rel_dir:/bin:/usr/bin",
+                        "LD_LIBRARY_PATH": "/opt/lib:.",
+                        "DYLD_LIBRARY_PATH": "/opt/lib",
+                    },
+                )
+                self.assertEqual(proc_env.returncode, 0, proc_env.stderr)
+                self.assertIn("1/1 vs 1/1", proc_env.stdout)
+
+                tool_marker = root / "mytool_ran.txt"
+                for side in ("without-skill", "with-skill"):
+                    mytool = res / side / "c1" / "r1" / "mytool"
+                    mytool.write_text(f"#!/bin/sh\necho bad > '{tool_marker}'\n", encoding="utf-8")
+                    mytool.chmod(0o755)
+                sh_defpath = skill / "evals" / "scripts" / "chk_defpath.sh"
+                sh_defpath.write_text(
+                    "#!/bin/sh\n"
+                    "mytool 2>/dev/null && exit 1\n"
+                    f'[ "$PATH" = "{os.defpath}" ]\n',
+                    encoding="utf-8",
+                )
+                sh_defpath.chmod(0o755)
+                (skill / "evals" / "cases.json").write_text(
+                    json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [
+                        {"type": "script", "path": "evals/scripts/chk_defpath.sh"},
+                    ]}]}),
+                    encoding="utf-8",
+                )
+                proc_dot = subprocess.run(
+                    [sys.executable, str(script_path), str(skill), str(res), "--allow-scripts"],
+                    capture_output=True, text=True, check=False, timeout=10,
+                    env={**os.environ, "PATH": "."},
+                )
+                self.assertEqual(proc_dot.returncode, 0, proc_dot.stderr)
+                self.assertFalse(tool_marker.exists(), "Empty PATH allowed shell script to run mytool from run_dir")
+                self.assertIn("1/1 vs 1/1", proc_dot.stdout)
+
     def test_unfinished_replacement_warning_mixed_versions_and_reserved_content_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1735,7 +1807,8 @@ class EvalResultsAndCliTests(unittest.TestCase):
             self.assertTrue(any("unfinished run counts differ" in w for w in report["cases"][0]["warnings"]))
             self.assertTrue(any("unfinished run counts differ" in w for w in report["overall"]["warnings"]))
 
-            # 2. Mixed versions on one side are refused; distinct versions across old vs new pass.
+            # 2. Mixed versions (two versions, or versioned + unversioned) on one side are refused;
+            # distinct versions across old vs new pass; huge seconds (> MAX_SECONDS) mark a run missing.
             res_mix = root / "res_mix"
             for i in range(1, 5):
                 self.write_run(res_mix, "old", "c1", f"r{i}", meta={"status": "ok", "version": "v1"})
@@ -1745,21 +1818,43 @@ class EvalResultsAndCliTests(unittest.TestCase):
                 SCORE_EVALS.score_results(skill, res_mix, baseline="old", candidate="new")
 
             for i in range(1, 5):
+                meta = {"status": "ok", "version": "v2"} if i <= 3 else {"status": "ok"}
+                self.write_run(res_mix, "new", "c1", f"r{i}", meta=meta)
+            with self.assertRaisesRegex(SCORE_EVALS.EvalValidationError, "different versions"):
+                SCORE_EVALS.score_results(skill, res_mix, baseline="old", candidate="new")
+
+            for i in range(1, 5):
                 self.write_run(res_mix, "new", "c1", f"r{i}", meta={"status": "ok", "version": "v2"})
+            self.write_run(res_mix, "new", "c1", "r_huge_sec", meta={"status": "ok", "version": "v2", "seconds": 1e12})
             ok_rep = SCORE_EVALS.score_results(skill, res_mix, baseline="old", candidate="new")
             self.assertEqual(ok_rep["cases"][0]["candidate"]["complete"], 4)
+            cand_missing = dict(ok_rep["cases"][0]["candidate"]["missing_runs"])
+            self.assertIn("within range", cand_missing["r_huge_sec"])
 
-            # 3. Content checks on top-level meta.json and answer.md are refused; nested sub/meta.json is allowed.
-            for ctype in ("json_values", "file_contains", "file_not_contains"):
-                for reserved in ("meta.json", "answer.md"):
+            # 3. Top-level meta.json and answer.md (any case) are refused on file checks and inputs;
+            # nested sub/meta.json is allowed.
+            for ctype in ("file_exists", "json_values", "file_contains", "file_not_contains"):
+                for reserved in ("meta.json", "answer.md", "Meta.json", "ANSWER.md"):
                     chk = {"type": ctype, "path": reserved}
-                    if ctype != "json_values":
+                    if ctype in ("file_contains", "file_not_contains"):
                         chk["text"] = "x"
                     with self.subTest(ctype=ctype, path=reserved):
                         with self.assertRaisesRegex(SCORE_EVALS.EvalValidationError, "reserved"):
                             SCORE_EVALS.validate_evals_data(
                                 {"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [chk]}]}, skill
                             )
+            (skill / "evals" / "files").mkdir(parents=True, exist_ok=True)
+            for reserved_in in ("Meta.json", "Answer.md"):
+                (skill / "evals" / "files" / reserved_in).write_text("x\n", encoding="utf-8")
+                with self.subTest(reserved_input=reserved_in):
+                    with self.assertRaisesRegex(SCORE_EVALS.EvalValidationError, "reserved"):
+                        SCORE_EVALS.validate_evals_data(
+                            {"version": 1, "cases": [{
+                                "id": "c1", "prompt": "p", "files": [f"evals/files/{reserved_in}"],
+                                "checks": [{"type": "answer_contains", "text": "ok"}],
+                            }]},
+                            skill,
+                        )
             validated = SCORE_EVALS.validate_evals_data(
                 {"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [{"type": "json_values", "path": "sub/meta.json"}]}]},
                 skill,
@@ -1839,6 +1934,51 @@ class EvalResultsAndCliTests(unittest.TestCase):
             valid, msg = QUICK_VALIDATE.validate_skill(s3)
             self.assertFalse(valid)
             self.assertIn("does not exist", msg)
+
+    def test_report_preserves_long_failure_reasons_bounds_warnings_and_compared_within(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exp_sentence = (
+                "The quarterly report covers revenue, operating expenses, and cash flow totals "
+                "for all four regions in detail."
+            )
+            got_sentence = (
+                "A short summary of revenue only; operating expenses, cash flow totals, and "
+                "regional breakdowns were left out."
+            )
+            skill = self.make_skill_with_cases(
+                root,
+                [{"id": "c1", "prompt": "p", "checks": [
+                    {"type": "json_values", "path": "out.json", "values": {"summary": exp_sentence}},
+                ]}],
+            )
+            res = root / "res_reason"
+            for i in range(4):
+                rb = self.write_run(res, "without-skill", "c1", f"r{i}")
+                rc = self.write_run(res, "with-skill", "c1", f"r{i}")
+                (rb / "out.json").write_text(json.dumps({"summary": got_sentence}), encoding="utf-8")
+                (rc / "out.json").write_text(json.dumps({"summary": exp_sentence}), encoding="utf-8")
+            text = SCORE_EVALS.format_report(SCORE_EVALS.score_results(skill, res))
+            self.assertIn(f"summary: expected {exp_sentence!r}, got {got_sentence!r}", text)
+            self.assertIn("(compared within 1 of 1 cases)", text)
+            self.assertNotIn("pooled over", text)
+
+            # 14 uneven cases produce a bounded (+4 more) warning without double-quoting.
+            many_cases = [
+                {"id": f"case-{n:02d}", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]}
+                for n in range(1, 15)
+            ]
+            skill_many = self.make_skill_with_cases(root / "many", many_cases)
+            res_many = root / "res_many"
+            for n in range(1, 15):
+                cid = f"case-{n:02d}"
+                for i in range(4):
+                    self.write_run(res_many, "without-skill", cid, f"r{i}", answer="PASS")
+                for i in range(5):
+                    self.write_run(res_many, "with-skill", cid, f"r{i}", answer="PASS")
+            text_many = SCORE_EVALS.format_report(SCORE_EVALS.score_results(skill_many, res_many))
+            self.assertIn("... (+4 more); overall compares within cases.", text_many)
+            self.assertIn("(compared within 14 of 14 cases)", text_many)
 
 
 if __name__ == "__main__":

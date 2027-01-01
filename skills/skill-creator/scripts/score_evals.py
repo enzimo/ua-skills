@@ -84,7 +84,7 @@ def _safe_join(items: Sequence[str], *, quoted: bool = True, max_items: int = 10
     shown = [safe_text(item, limit=60, quoted=quoted) for item in items[:max_items]]
     if len(items) > max_items:
         shown.append(f"... (+{len(items) - max_items} more)")
-    return safe_text(", ".join(shown), limit=SAFE_REPR_LIMIT * 2)
+    return safe_text(", ".join(shown), limit=SAFE_REPR_LIMIT * 3)
 
 def _present(path: Path, label: str) -> bool:
     try:
@@ -248,8 +248,8 @@ def _validate_check(check: Any, skill_dir: Path, prefix: str, input_names: set[s
                      f"{prefix}.path: must be .py or executable: {_q(raw_path)}")
         else:
             parts = validate_relative_path(raw_path, f"{prefix}.path")
-            hint = " (use answer_contains/answer_not_contains)" if parts[0] == "answer.md" else ""
-            _require(not (len(parts) == 1 and parts[0] in RESERVED_RUN_FILES),
+            hint = " (use answer_contains/answer_not_contains)" if parts[0].casefold() == "answer.md" else ""
+            _require(not (len(parts) == 1 and parts[0].casefold() in RESERVED_RUN_FILES),
                      f"{prefix}.path: {_q(raw_path)} is reserved{hint}")
             _require(not (ctype == "file_exists" and len(parts) == 1 and parts[0] in input_names),
                      f"{prefix}.path: file_exists on {_q(raw_path)} always passes")
@@ -293,7 +293,8 @@ def validate_evals_data(data: Any, skill_dir: Path) -> dict[str, Any]:
         for fidx, rel_path in enumerate(raw_files):
             resolve_contained_path(skill_dir, rel_path, f"{p}.files[{fidx}]", must_exist=True, expect_file=True)
             fname = rel_path.split("/")[-1]
-            _require(fname not in RESERVED_RUN_FILES, f"{p}.files[{fidx}]: input name {_q(fname)} is reserved")
+            _require(fname.casefold() not in RESERVED_RUN_FILES,
+                     f"{p}.files[{fidx}]: input name {_q(fname)} is reserved")
             _require(fname not in input_names, f"{p}.files[{fidx}]: input name {_q(fname)} duplicates another")
             input_names.add(fname)
         raw_checks = raw_case["checks"]
@@ -337,7 +338,7 @@ def _json_equal(actual: Any, expected: Any) -> bool:
 def _clean_script_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("PYTHON", "LD_", "DYLD_"))}
     if "PATH" in env:
-        env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if os.path.isabs(p))
+        env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if os.path.isabs(p)) or os.defpath
     return env
 
 def _stop_process_group(proc: subprocess.Popen[bytes]) -> None:
@@ -439,7 +440,7 @@ def evaluate_check(
         if not _json_equal(cur, expected):
             exp_s, got_s = _q(expected), _q(cur)
             note = " (they differ after the part shown)" if exp_s == got_s else ""
-            return False, f"{safe_text(dot_path)}: expected {exp_s}, got {got_s}{note}"
+            return False, f"{safe_text(dot_path, limit=100)}: expected {exp_s}, got {got_s}{note}"
     return True, "ok"
 
 
@@ -636,7 +637,8 @@ def _build_overall(
         warnings.append(f"ignored unknown case folder(s) not in {EVALS_REL_PATH}: {unk}.")
     if unequal := [c["id"] for c, (_, bt, _, ct) in zip(eligible, strata) if bt != ct]:
         warnings.append(
-            f"complete run counts differ between sides on {', '.join(unequal)}; overall compares within cases."
+            f"complete run counts differ between sides on {_safe_join(unequal, quoted=False)}; "
+            "overall compares within cases."
         )
     bs, cs = [c["baseline"] for c in case_reports], [c["candidate"] for c in case_reports]
     tot_bm, tot_cm = sum(x["missing"] for x in bs), sum(x["missing"] for x in cs)
@@ -647,10 +649,11 @@ def _build_overall(
         if len(case_reports) > 1 and len(same_dir) == 1:
             warnings.append(f"overall passes verdict is driven by only one case ({same_dir[0]}).")
         if opp_dir:
-            warnings.append(f"case(s) moved in the opposite direction: {', '.join(opp_dir)}.")
+            warnings.append(f"case(s) moved in the opposite direction: {_safe_join(opp_dir, quoted=False)}.")
     elif improved and regressed:
         warnings.append(
-            f"cases moved in opposite directions (higher: {', '.join(improved)}; lower: {', '.join(regressed)})."
+            f"cases moved in opposite directions (higher: {_safe_join(improved, quoted=False)}; "
+            f"lower: {_safe_join(regressed, quoted=False)})."
         )
     return {
         "expected": sum(x["expected"] for x in bs), "eligible_cases": len(eligible),
@@ -740,27 +743,27 @@ def format_report(report: dict[str, Any]) -> str:
                 lines.append(f"  Missing ({sname}): " + ", ".join(
                     f"{safe_text(r)} ({safe_text(m)})" for r, m in ssum["missing_runs"]))
             for rid, fails in ssum["failed_runs"]:
-                lines.append(f"  Failed ({sname}/{safe_text(rid)}): "
-                             + "; ".join(f"{safe_text(l)}: {safe_text(r)}" for l, r in fails))
+                parts = "; ".join(f"{safe_text(l)}: {safe_text(r, limit=SAFE_REPR_LIMIT * 3)}" for l, r in fails)
+                lines.append(f"  Failed ({sname}/{safe_text(rid)}): {parts}")
         lines.extend(f"  Warning: {safe_text(w, limit=SAFE_REPR_LIMIT * 2)}" for w in case["warnings"])
 
     ov, ov_v = report["overall"], report["overall"]["passes"]["verdict"]
     no_single = (f"; no single case reached {ov_v}" if ov_v in ("better", "worse") and
                  not any(c["verdicts"]["passes"]["verdict"] == ov_v for c in report["cases"]) else "")
-    pooled = f"(pooled over {ov['eligible_cases']} of {len(report['cases'])} cases{no_single})"
+    within = f"(compared within {ov['eligible_cases']} of {len(report['cases'])} cases{no_single})"
     lines.extend([
         "", "Overall",
         _fmt_runs(base, cand, ov["baseline_complete"], ov["baseline_missing"],
                   ov["candidate_complete"], ov["candidate_missing"], ov["expected"]),
         (f"  Passes: {ov['pooled_baseline_passes']}/{ov['pooled_baseline_complete']} vs "
-         f"{ov['pooled_candidate_passes']}/{ov['pooled_candidate_complete']} -> {_fmt_passes(ov['passes'])} {pooled}"),
+         f"{ov['pooled_candidate_passes']}/{ov['pooled_candidate_complete']} -> {_fmt_passes(ov['passes'])} {within}"),
         f"  Passes by case: {ov['passes_by_case']}",
         *(f"  {lbl}: {ov[k]}" for lbl, k in (("Tokens", "tokens"), ("Seconds", "seconds")) if ov[k] is not None),
     ])
     if ov["left_out"]:
-        lo = ", ".join(safe_text(cid) for cid in ov["left_out"])
+        lo = _safe_join(ov["left_out"], quoted=False)
         lines.append(f"  Left out of overall passes (< {MIN_RUNS_PER_SIDE} complete runs on a side): {lo}")
-    lines.extend(f"  Warning: {safe_text(w, limit=SAFE_REPR_LIMIT * 2)}" for w in ov["warnings"])
+    lines.extend(f"  Warning: {safe_text(w, limit=SAFE_REPR_LIMIT * 3)}" for w in ov["warnings"])
     lines.append(f"  Note: {ov['note']}")
     return "\n".join(lines)
 
