@@ -299,7 +299,7 @@ Reproduce the alert, isolate the failing component, restore service, and verify 
             )
             (skill_dir / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
             (skill_dir / "evals" / "files" / "input.txt").write_text("hello\n", encoding="utf-8")
-            (skill_dir / "evals" / "evals.json").write_text(
+            (skill_dir / "evals" / "cases.json").write_text(
                 json.dumps(
                     {
                         "version": 1,
@@ -324,7 +324,7 @@ Reproduce the alert, isolate the failing component, restore service, and verify 
                     ["sample-skill/SKILL.md", "sample-skill/references/guide.md"],
                 )
 
-            (skill_dir / "evals" / "evals.json").write_text(
+            (skill_dir / "evals" / "cases.json").write_text(
                 json.dumps({"version": 1, "cases": [], "bogus": True}),
                 encoding="utf-8",
             )
@@ -341,13 +341,16 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
         )
         return skill_dir
 
-    def test_valid_evals_file_with_all_check_types_passes_validator_and_cli(self):
+    def test_valid_cases_file_with_all_check_types_passes_validator_and_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             skill_dir = self.make_skill(Path(tmp))
             (skill_dir / "evals" / "files").mkdir(parents=True)
             (skill_dir / "evals" / "scripts").mkdir(parents=True)
             (skill_dir / "evals" / "files" / "brief.txt").write_text("data\n", encoding="utf-8")
             (skill_dir / "evals" / "scripts" / "check.py").write_text("print('ok')\n", encoding="utf-8")
+            shell_check = skill_dir / "evals" / "scripts" / "check.sh"
+            shell_check.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            shell_check.chmod(0o755)
             evals_data = {
                 "version": 1,
                 "cases": [
@@ -367,15 +370,12 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
                                 "values": {"status": "ok", "items.0.count": 2},
                             },
                             {"type": "script", "path": "evals/scripts/check.py"},
+                            {"type": "script", "path": "evals/scripts/check.sh"},
                         ],
                     }
                 ],
-                "triggers": {
-                    "should_trigger": ["Build a report from brief.txt"],
-                    "should_not_trigger": ["Write a haiku about snow"],
-                },
             }
-            (skill_dir / "evals" / "evals.json").write_text(
+            (skill_dir / "evals" / "cases.json").write_text(
                 json.dumps(evals_data), encoding="utf-8"
             )
 
@@ -393,7 +393,18 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-    def test_invalid_evals_fields_are_refused_naming_the_field(self):
+    def test_foreign_evals_json_is_ignored_and_skill_stays_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill_dir = self.make_skill(Path(tmp))
+            (skill_dir / "evals").mkdir()
+            (skill_dir / "evals" / "evals.json").write_text(
+                json.dumps({"skill_name": "sample-skill", "evals": [{"expected_output": "hi"}]}),
+                encoding="utf-8",
+            )
+            valid, msg = QUICK_VALIDATE.validate_skill(skill_dir)
+            self.assertTrue(valid, msg)
+
+    def test_invalid_cases_fields_and_malformed_json_are_refused(self):
         base_case = {
             "id": "case-1",
             "prompt": "Do the task",
@@ -402,40 +413,59 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
         invalid_cases = [
             ("top_not_dict", ["bad"], "top level"),
             ("unknown_top_key", {"version": 1, "cases": [base_case], "extra_key": 1}, "extra_key"),
+            ("dropped_triggers_key", {"version": 1, "cases": [base_case], "triggers": {}}, "triggers"),
             ("missing_cases", {"version": 1}, "cases"),
             ("bool_version", {"version": True, "cases": [base_case]}, "version"),
+            ("float_version", {"version": 1.0, "cases": [base_case]}, "version"),
             ("wrong_version", {"version": 2, "cases": [base_case]}, "version"),
             ("empty_cases", {"version": 1, "cases": []}, "cases"),
-            (
-                "unknown_case_field",
-                {"version": 1, "cases": [{**base_case, "bogus": 1}]},
-                "bogus",
-            ),
-            (
-                "bad_case_id",
-                {"version": 1, "cases": [{**base_case, "id": "Bad ID"}]},
-                "cases[0].id",
-            ),
-            (
-                "duplicate_case_id",
-                {"version": 1, "cases": [base_case, base_case]},
-                "duplicate case id",
-            ),
-            (
-                "empty_prompt",
-                {"version": 1, "cases": [{**base_case, "prompt": "   "}]},
-                "cases[0].prompt",
-            ),
+            ("unknown_case_field", {"version": 1, "cases": [{**base_case, "bogus": 1}]}, "bogus"),
+            ("bad_case_id", {"version": 1, "cases": [{**base_case, "id": "Bad ID"}]}, "cases[0].id"),
+            ("duplicate_case_id", {"version": 1, "cases": [base_case, base_case]}, "duplicate case id"),
+            ("empty_prompt", {"version": 1, "cases": [{**base_case, "prompt": "   "}]}, "cases[0].prompt"),
             (
                 "missing_input_file",
                 {"version": 1, "cases": [{**base_case, "files": ["evals/files/missing.txt"]}]},
                 "cases[0].files[0]",
             ),
             (
-                "empty_checks",
-                {"version": 1, "cases": [{**base_case, "checks": []}]},
-                "cases[0].checks",
+                "duplicate_input_basename",
+                {
+                    "version": 1,
+                    "cases": [{**base_case, "files": ["evals/files/a.txt", "evals/more/a.txt"]}],
+                },
+                "cases[0].files[1]",
             ),
+            (
+                "reserved_input_basename",
+                {"version": 1, "cases": [{**base_case, "files": ["evals/files/meta.json"]}]},
+                "cases[0].files[0]",
+            ),
+            (
+                "file_exists_on_answer",
+                {"version": 1, "cases": [{**base_case, "checks": [{"type": "file_exists", "path": "answer.md"}]}]},
+                "cases[0].checks[0].path",
+            ),
+            (
+                "file_exists_on_meta",
+                {"version": 1, "cases": [{**base_case, "checks": [{"type": "file_exists", "path": "meta.json"}]}]},
+                "cases[0].checks[0].path",
+            ),
+            (
+                "file_exists_on_input_name",
+                {
+                    "version": 1,
+                    "cases": [
+                        {
+                            **base_case,
+                            "files": ["evals/files/a.txt"],
+                            "checks": [{"type": "file_exists", "path": "a.txt"}],
+                        }
+                    ],
+                },
+                "cases[0].checks[0].path",
+            ),
+            ("empty_checks", {"version": 1, "cases": [{**base_case, "checks": []}]}, "cases[0].checks"),
             (
                 "unsupported_check_type",
                 {"version": 1, "cases": [{**base_case, "checks": [{"type": "llm_judge"}]}]},
@@ -445,9 +475,7 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
                 "removed_label_field",
                 {
                     "version": 1,
-                    "cases": [
-                        {**base_case, "checks": [{"type": "answer_contains", "text": "ok", "label": "x"}]}
-                    ],
+                    "cases": [{**base_case, "checks": [{"type": "answer_contains", "text": "ok", "label": "x"}]}],
                 },
                 "label",
             ),
@@ -456,10 +484,7 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
                 {
                     "version": 1,
                     "cases": [
-                        {
-                            **base_case,
-                            "checks": [{"type": "answer_contains", "text": "ok", "case_sensitive": False}],
-                        }
+                        {**base_case, "checks": [{"type": "answer_contains", "text": "ok", "case_sensitive": False}]}
                     ],
                 },
                 "case_sensitive",
@@ -471,11 +496,24 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
                     "cases": [
                         {
                             **base_case,
-                            "checks": [{"type": "script", "path": "SKILL.md", "args": ["--flag"]}],
+                            "checks": [{"type": "script", "path": "evals/scripts/check.py", "args": ["--flag"]}],
                         }
                     ],
                 },
                 "args",
+            ),
+            (
+                "non_executable_markdown_script",
+                {"version": 1, "cases": [{**base_case, "checks": [{"type": "script", "path": "SKILL.md"}]}]},
+                "cases[0].checks[0].path",
+            ),
+            (
+                "non_executable_shell_script",
+                {
+                    "version": 1,
+                    "cases": [{**base_case, "checks": [{"type": "script", "path": "evals/scripts/noexec.sh"}]}],
+                },
+                "cases[0].checks[0].path",
             ),
             (
                 "bad_json_values_dot_path",
@@ -484,46 +522,83 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
                     "cases": [
                         {
                             **base_case,
-                            "checks": [
-                                {"type": "json_values", "path": "out.json", "values": {"a..b": 1}}
-                            ],
+                            "checks": [{"type": "json_values", "path": "out.json", "values": {"a..b": 1}}],
                         }
                     ],
                 },
                 "cases[0].checks[0].values",
             ),
             (
-                "empty_triggers_object",
-                {"version": 1, "cases": [base_case], "triggers": {}},
-                "triggers",
-            ),
-            (
-                "unknown_triggers_key",
-                {"version": 1, "cases": [base_case], "triggers": {"other": ["hi"]}},
-                "other",
+                "too_long_input_filename",
+                {"version": 1, "cases": [{**base_case, "files": ["evals/" + "a" * 300]}]},
+                "cases[0].files[0]",
             ),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             skill_dir = self.make_skill(Path(tmp))
-            (skill_dir / "evals").mkdir()
+            (skill_dir / "evals" / "files").mkdir(parents=True)
+            (skill_dir / "evals" / "more").mkdir(parents=True)
+            (skill_dir / "evals" / "scripts").mkdir(parents=True)
+            (skill_dir / "evals" / "files" / "a.txt").write_text("a\n", encoding="utf-8")
+            (skill_dir / "evals" / "more" / "a.txt").write_text("b\n", encoding="utf-8")
+            (skill_dir / "evals" / "files" / "meta.json").write_text("{}\n", encoding="utf-8")
+            (skill_dir / "evals" / "scripts" / "check.py").write_text("print('ok')\n", encoding="utf-8")
+            (skill_dir / "evals" / "scripts" / "noexec.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             for label, payload, expected in invalid_cases:
                 with self.subTest(label=label):
-                    (skill_dir / "evals" / "evals.json").write_text(
+                    (skill_dir / "evals" / "cases.json").write_text(
                         json.dumps(payload), encoding="utf-8"
                     )
                     valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
                     self.assertFalse(valid, f"{label} unexpectedly passed")
                     self.assertIn(expected, message)
 
-            # Non-standard JSON constant (NaN) is refused.
-            (skill_dir / "evals" / "evals.json").write_text(
-                '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
-                '"checks": [{"type": "json_values", "path": "a.json", "values": {"x": NaN}}]}]}',
-                encoding="utf-8",
-            )
-            valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
-            self.assertFalse(valid)
-            self.assertIn("NaN", message)
+            raw_malformed = [
+                (
+                    "duplicate_checks_key",
+                    '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
+                    '"checks": [{"type": "script", "path": "missing.py"}], '
+                    '"checks": [{"type": "answer_contains", "text": "ok"}]}]}',
+                    "duplicate JSON key 'checks'",
+                ),
+                (
+                    "duplicate_values_key",
+                    '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
+                    '"checks": [{"type": "json_values", "path": "a.json", '
+                    '"values": {"k": 1, "k": 2}}]}]}',
+                    "duplicate JSON key 'k'",
+                ),
+                (
+                    "nan_constant",
+                    '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
+                    '"checks": [{"type": "json_values", "path": "a.json", "values": {"x": NaN}}]}]}',
+                    "NaN",
+                ),
+                (
+                    "overflow_float_infinity",
+                    '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
+                    '"checks": [{"type": "json_values", "path": "a.json", "values": {"x": 1e999}}]}]}',
+                    "non-finite",
+                ),
+                (
+                    "lone_surrogate_path",
+                    '{"version": 1, "cases": [{"id": "c1", "prompt": "p", '
+                    '"files": ["evals/files/\\ud800.txt"], '
+                    '"checks": [{"type": "answer_contains", "text": "ok"}]}]}',
+                    "cases[0].files[0]",
+                ),
+                (
+                    "deeply_nested_json",
+                    "[" * 200000 + "]" * 200000,
+                    "invalid JSON",
+                ),
+            ]
+            for label, raw_text, expected in raw_malformed:
+                with self.subTest(label=label):
+                    (skill_dir / "evals" / "cases.json").write_text(raw_text, encoding="utf-8")
+                    valid, message = QUICK_VALIDATE.validate_skill(skill_dir)
+                    self.assertFalse(valid, f"{label} unexpectedly passed")
+                    self.assertIn(expected, message)
 
     def test_path_containment_and_symlink_escapes_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -566,8 +641,8 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
                     with self.assertRaises(SCORE_EVALS.EvalValidationError):
                         SCORE_EVALS.resolve_contained_path(skill_dir, bad_path, "test_field")
 
-            # Escaping evals/evals.json symlink fails quick_validate.
-            (skill_dir / "evals" / "evals.json").symlink_to(outside)
+            # Escaping evals/cases.json symlink fails quick_validate.
+            (skill_dir / "evals" / "cases.json").symlink_to(outside)
             valid, msg = QUICK_VALIDATE.validate_skill(skill_dir)
             self.assertFalse(valid)
             self.assertIn("escapes", msg)

@@ -181,20 +181,15 @@ def _load_score_evals():
 
 
 def validate_optional_evals(skill_path):
-    """Validate evals/evals.json when present; reject escaping or broken evals links."""
+    """Validate evals/cases.json when present; reject escaping or broken evals links."""
     evals_dir = skill_path / "evals"
     if not (evals_dir.exists() or evals_dir.is_symlink()):
         return None
     se = _load_score_evals()
     try:
-        resolved = se.resolve_contained_path(skill_path, "evals", "evals", must_exist=True)
-        if not resolved.is_dir():
-            return "Invalid evals: expected a directory"
-        evals_file = evals_dir / "evals.json"
-        if evals_file.exists() or evals_file.is_symlink():
-            se.load_evals_file(skill_path)
+        se.load_evals_file(skill_path, optional=True)
     except se.EvalValidationError as exc:
-        return f"Invalid evals/evals.json: {exc}"
+        return f"Invalid {se.EVALS_REL_PATH}: {exc}"
     return None
 
 

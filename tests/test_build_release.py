@@ -68,7 +68,7 @@ class ReleaseBuildTests(unittest.TestCase):
                 "---\nname: sample-skill\ndescription: Sample skill.\n---\n",
                 encoding="utf-8",
             )
-            (skill / "evals" / "evals.json").write_text('{"version": 1}\n', encoding="utf-8")
+            (skill / "evals" / "cases.json").write_text('{"version": 1}\n', encoding="utf-8")
             (skill / "evals" / "files" / "sample.txt").write_text("hi\n", encoding="utf-8")
 
             archive_path = root / "sample-skill.zip"
