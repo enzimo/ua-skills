@@ -2,6 +2,7 @@
 """Run structural validation for a skill package."""
 
 import importlib.util
+import os
 import re
 import sys
 from pathlib import Path
@@ -129,11 +130,29 @@ def unfinished_scaffold(skill_path, skill_content):
     return None
 
 
+def _iter_markdown_relpaths(skill_path):
+    """Yield sorted skill-relative POSIX paths for Markdown files outside evals/."""
+    for dirpath, dirnames, filenames in os.walk(skill_path, followlinks=False):
+        base = Path(dirpath)
+        dirnames.sort()
+        if base == skill_path:
+            dirnames[:] = [d for d in dirnames if d != "evals"]
+        for fname in sorted(filenames):
+            if fname.endswith(".md"):
+                yield (base / fname).relative_to(skill_path).as_posix()
+
+
 def oversized_section(skill_path):
     """Return a message for the first Markdown section over its declared size limit."""
-    for path in sorted(skill_path.rglob("*.md")):
+    se = _load_score_evals()
+    for rel in _iter_markdown_relpaths(skill_path):
         try:
+            path = se.resolve_contained_path(skill_path, rel, rel, must_exist=True, expect_file=True)
             lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        except se.EvalValidationError as exc:
+            return str(exc)
+        except OSError as exc:
+            return f"{se.safe_text(rel)}: could not read file ({se.safe_text(str(exc))})"
         except UnicodeDecodeError:
             continue
         headings = []  # (line index, level, title)
@@ -162,7 +181,7 @@ def oversized_section(skill_path):
             size = len("".join(lines[first:end]))
             if size > limit:
                 return (
-                    f"{path.relative_to(skill_path).as_posix()}: section '{title}' has "
+                    f"{se.safe_text(rel)}: section {se.safe_text(title, quoted=True)} has "
                     f"{size} characters; its limit is {limit}"
                 )
     return None
@@ -181,10 +200,7 @@ def _load_score_evals():
 
 
 def validate_optional_evals(skill_path):
-    """Validate evals/cases.json when present; reject escaping or broken evals links."""
-    evals_dir = skill_path / "evals"
-    if not (evals_dir.exists() or evals_dir.is_symlink()):
-        return None
+    """Validate evals/cases.json when present; reject escaping, unreadable, or broken evals."""
     se = _load_score_evals()
     try:
         se.load_evals_file(skill_path, optional=True)
@@ -195,16 +211,20 @@ def validate_optional_evals(skill_path):
 
 def validate_skill(skill_path):
     """Validate package structure and reject unfinished generated content."""
-    skill_path = Path(skill_path)
-    if not skill_path.is_dir():
-        return False, f"Skill directory not found: {skill_path}"
-    skill_path = skill_path.resolve()
+    se = _load_score_evals()
+    try:
+        skill_path = se._resolve_dir(Path(skill_path), "Skill directory")
+    except se.EvalValidationError as exc:
+        return False, str(exc)
 
     skill_md = skill_path / "SKILL.md"
     if not skill_md.is_file():
         return False, "SKILL.md not found"
 
-    content = skill_md.read_text(encoding="utf-8")
+    try:
+        content = skill_md.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, f"Could not read SKILL.md: {se.safe_text(str(exc))}"
     match = FRONTMATTER.match(content)
     if not match:
         return False, "Invalid or missing YAML frontmatter"
@@ -217,11 +237,11 @@ def validate_skill(skill_path):
         return False, "Name must be 64 characters or fewer"
     if not VALID_NAME.fullmatch(name):
         return False, (
-            f"Name '{name}' must use lowercase letters, digits, and single hyphens "
+            f"Name {se.safe_text(name, quoted=True)} must use lowercase letters, digits, and single hyphens "
             "between words"
         )
     if name != skill_path.name:
-        return False, f"Name '{name}' must match directory '{skill_path.name}'"
+        return False, f"Name {se.safe_text(name, quoted=True)} must match directory {se.safe_text(skill_path.name, quoted=True)}"
 
     description = frontmatter_value(frontmatter, "description")
     if not description:
@@ -232,26 +252,25 @@ def validate_skill(skill_path):
     unfinished = unfinished_scaffold(skill_path, content)
     if unfinished:
         relative_path, marker = unfinished
-        return False, (
-            f"Unfinished scaffold in {relative_path.as_posix()}: found '{marker}'"
-        )
-
-    oversized = oversized_section(skill_path)
-    if oversized:
-        return False, oversized
+        return False, f"Unfinished scaffold in {se.safe_text(relative_path.as_posix())}: found '{marker}'"
 
     evals_error = validate_optional_evals(skill_path)
     if evals_error:
         return False, evals_error
 
+    oversized = oversized_section(skill_path)
+    if oversized:
+        return False, oversized
+
     return True, "Skill is valid"
 
 
 if __name__ == "__main__":
+    _load_score_evals().configure_safe_streams()
     if len(sys.argv) != 2:
         print("Usage: python quick_validate.py <skill_directory>")
         sys.exit(1)
 
     valid, message = validate_skill(sys.argv[1])
-    print(message)
+    print(_load_score_evals().safe_text(message, limit=400))
     sys.exit(0 if valid else 1)

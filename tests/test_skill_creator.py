@@ -1146,14 +1146,14 @@ class EvalResultsAndCliTests(unittest.TestCase):
             report = SCORE_EVALS.score_results(skill_dir, res_dir)
             self.assertEqual(report["overall"]["passes"]["verdict"], "no difference shown")
             self.assertEqual(report["overall"]["passes_by_case"], "better in 0 of 2 cases, worse in none")
-            self.assertTrue(any("no eligible case moved better" in w for w in report["overall"]["warnings"]))
+            self.assertTrue(any("compares within cases" in w for w in report["overall"]["warnings"]))
 
             report_rev = SCORE_EVALS.score_results(
                 skill_dir, res_dir, baseline="with-skill", candidate="without-skill"
             )
             self.assertEqual(report_rev["overall"]["passes"]["verdict"], "no difference shown")
             self.assertEqual(report_rev["overall"]["passes_by_case"], "better in 0 of 2 cases, worse in none")
-            self.assertTrue(any("no eligible case moved worse" in w for w in report_rev["overall"]["warnings"]))
+            self.assertTrue(any("compares within cases" in w for w in report_rev["overall"]["warnings"]))
 
         # 5. One case fixed, one case broken at normal 4 runs: opposite directions still named.
         with tempfile.TemporaryDirectory() as tmp:
@@ -1273,6 +1273,7 @@ class EvalResultsAndCliTests(unittest.TestCase):
                 self.write_run(res_dir, side, "c-overflow", "r\x1b[2J")
                 self.write_run(res_dir, side, "c-overflow", "line\nWarning: fake")
                 self.write_run(res_dir, side, "c-overflow", "r\u2028fail", answer="FAIL")
+                self.write_run(res_dir, side, "c-overflow", "r_fail", answer="FAIL")
                 if os.name == "posix":
                     self.write_run(res_dir, side, "c-overflow", os.fsdecode(b"bad\xffname"))
                 self.write_run(res_dir, side, "c-surrogate", "r1", answer="no match")
@@ -1288,7 +1289,7 @@ class EvalResultsAndCliTests(unittest.TestCase):
             text.encode("utf-8")
             ov_case = next(c for c in report["cases"] if c["id"] == "c-overflow")
             self.assertEqual(ov_case["baseline"]["complete"], 1)
-            self.assertEqual(ov_case["baseline"]["missing"], 5 if os.name == "posix" else 4)
+            self.assertEqual(ov_case["baseline"]["missing"], 6 if os.name == "posix" else 5)
 
             strict_env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
             proc = subprocess.run(
@@ -1399,6 +1400,445 @@ class EvalResultsAndCliTests(unittest.TestCase):
                     )
                     self.assertEqual(proc_bad.returncode, 2)
                     self.assertIn("could not start", proc_bad.stderr)
+
+    def test_targeted_containment_nested_type_and_zero_run_script_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Bounce symlink (escapes outside then returns inside skill_dir) is rejected.
+            skill = self.make_skill_with_cases(
+                root, [{"id": "c1", "prompt": "p", "checks": [{"type": "answer_contains", "text": "ok"}]}]
+            )
+            (skill / "evals" / "files").mkdir(parents=True)
+            (skill / "evals" / "files" / "real.txt").write_text("hi\n", encoding="utf-8")
+            outside = root / "outside_bounce"
+            outside.mkdir()
+            (outside / "back.txt").symlink_to(skill / "evals" / "files" / "real.txt")
+            (skill / "evals" / "files" / "out").symlink_to(outside)
+            with self.assertRaises(SCORE_EVALS.EvalValidationError):
+                SCORE_EVALS.resolve_contained_path(skill, "evals/files/out/back.txt", "f", must_exist=True)
+
+            # 2. Broken escaping evals symlink fails quick_validate CLI.
+            broken_skill = root / "broken-evals"
+            broken_skill.mkdir()
+            (broken_skill / "SKILL.md").write_text(
+                "---\nname: broken-evals\ndescription: Broken link.\n---\n# B\n", encoding="utf-8"
+            )
+            (broken_skill / "evals").symlink_to(root / "does_not_exist")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "quick_validate.py"), str(broken_skill)],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("escapes", proc.stdout)
+
+            # 3. Nested bool-vs-int mismatch in list and dict fails json_values.
+            run_dir = root / "run_nested"
+            run_dir.mkdir()
+            (run_dir / "nested.json").write_text('{"arr": [true], "obj": {"k": true}}', encoding="utf-8")
+            for dot, expected in (("arr", [1]), ("obj", {"k": 1})):
+                with self.subTest(dot=dot):
+                    ok, _ = SCORE_EVALS.evaluate_check(
+                        {"type": "json_values", "path": "nested.json", "values": {dot: expected}},
+                        skill, run_dir, "ok",
+                    )
+                    self.assertFalse(ok)
+
+            # 4. Script-checked skill with 0 runs and allow_scripts=False is refused up front.
+            s_zero = root / "zero-runs-script"
+            (s_zero / "evals" / "scripts").mkdir(parents=True)
+            (s_zero / "SKILL.md").write_text(
+                "---\nname: zero-runs-script\ndescription: Script.\n---\n# S\n", encoding="utf-8"
+            )
+            (s_zero / "evals" / "scripts" / "c.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+            (s_zero / "evals" / "cases.json").write_text(
+                json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [{"type": "script", "path": "evals/scripts/c.py"}]}]}),
+                encoding="utf-8",
+            )
+            empty_res = root / "empty_res"
+            (empty_res / "without-skill").mkdir(parents=True)
+            (empty_res / "with-skill").mkdir(parents=True)
+            with self.assertRaises(SCORE_EVALS.ScriptExecutionDisabledError):
+                SCORE_EVALS.score_results(s_zero, empty_res, allow_scripts=False)
+
+    def test_run_folder_symlink_escape_self_loop_and_bounce_mark_missing_before_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sentinel = root / "script_ran.txt"
+            outside = root / "outside"
+            outside.mkdir()
+            secret = outside / "secret.json"
+            secret.write_text('{"secret": "leaked"}\n', encoding="utf-8")
+
+            skill = self.make_skill_with_cases(
+                root,
+                [{"id": "c1", "prompt": "p", "checks": [{"type": "script", "path": "evals/scripts/chk.py"}]}],
+            )
+            (skill / "evals" / "scripts").mkdir(parents=True)
+            (skill / "evals" / "scripts" / "chk.py").write_text(
+                f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('ran', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+
+            res = root / "results"
+            # Escape symlink
+            r_esc = self.write_run(res, "with-skill", "c1", "r_escape")
+            (r_esc / "draft.json").symlink_to(secret)
+            # Self-targeting symlink
+            r_self = self.write_run(res, "with-skill", "c1", "r_self")
+            (r_self / "self_link").symlink_to(".")
+            # Symlink loop
+            r_loop = self.write_run(res, "with-skill", "c1", "r_loop")
+            (r_loop / "a").symlink_to("b")
+            (r_loop / "b").symlink_to("a")
+            # Bounce symlink (out -> outside, outside/back.txt -> run/real.txt)
+            r_bounce = self.write_run(res, "with-skill", "c1", "r_bounce")
+            (r_bounce / "real.txt").write_text("hi\n", encoding="utf-8")
+            (outside / "back.txt").symlink_to(r_bounce / "real.txt")
+            (r_bounce / "out").symlink_to(outside)
+
+            (res / "without-skill").mkdir(parents=True)
+            report = SCORE_EVALS.score_results(skill, res, allow_scripts=True)
+            self.assertFalse(sentinel.exists(), "Check script executed on a run folder containing invalid symlinks")
+            reasons = dict(report["cases"][0]["candidate"]["missing_runs"])
+            self.assertIn("escapes", reasons["r_escape"])
+            self.assertIn("escapes", reasons["r_self"])
+            self.assertIn("symlink", reasons["r_loop"])
+            self.assertIn("escapes", reasons["r_bounce"])
+            self.assertEqual(report["cases"][0]["candidate"]["complete"], 0)
+
+    def test_hostile_text_table_through_both_clis_including_non_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            res_ok = root / "res_ok"
+            (res_ok / "without-skill").mkdir(parents=True)
+            (res_ok / "with-skill").mkdir(parents=True)
+
+            # 1. Hostile unknown keys and paths in cases.json through BOTH quick_validate.py and score_evals.py.
+            hostile_cases = [
+                ("ansi-and-flood", json.dumps({"version": 1, "cases": [], "\x1b[2J\x1b[31mFAKE\n" + "A" * 50000: 1}), "unknown field"),
+                ("many-keys", json.dumps({"version": 1, "cases": [], **{f"extra_{i:02d}": i for i in range(20)}}), "+10 more"),
+                ("lone-surrogate", '{"version": 1, "cases": [], "\\ud800bad": 1}', "unknown field"),
+                ("c1-and-bidi-path", json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [{"type": "file_exists", "path": "o\x9b2J\u2028\u202e.txt"}]}]}), "non-printable"),
+                ("overlong-path", json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [{"type": "file_exists", "path": "d/" * 300 + "o.txt"}]}]}), "exceeds"),
+                ("non-ascii-key", json.dumps({"version": 1, "cases": [], "価格": 1}), "unknown field"),
+            ]
+            for label, raw_json, expected_substr in hostile_cases:
+                skill = root / f"hostile-{label}"
+                (skill / "evals").mkdir(parents=True)
+                (skill / "SKILL.md").write_text(
+                    f"---\nname: hostile-{label}\ndescription: Hostile test.\n---\n# H\n", encoding="utf-8"
+                )
+                (skill / "evals" / "cases.json").write_text(raw_json, encoding="utf-8")
+                valid_api, msg_api = QUICK_VALIDATE.validate_skill(skill)
+                self.assertFalse(valid_api)
+                self.assertIn(expected_substr, msg_api)
+                self.assertLess(len(msg_api), 1000)
+                msg_api.encode("utf-8")
+                for bad in ("\x1b", "\x9b", "\u2028", "\u202e"):
+                    self.assertNotIn(bad, msg_api)
+                for enc in ("utf-8:strict", "cp1252", "ascii"):
+                    env = {**os.environ, "PYTHONIOENCODING": enc}
+                    dec = enc.split(":")[0]
+                    with self.subTest(case=label, encoding=enc):
+                        p_qv = subprocess.run(
+                            [sys.executable, str(SCRIPTS / "quick_validate.py"), str(skill)],
+                            capture_output=True, encoding=dec, check=False, timeout=10, env=env,
+                        )
+                        p_se = subprocess.run(
+                            [sys.executable, str(SCRIPTS / "score_evals.py"), str(skill), str(res_ok)],
+                            capture_output=True, encoding=dec, check=False, timeout=10, env=env,
+                        )
+                        self.assertEqual(p_qv.returncode, 1, p_qv.stderr)
+                        self.assertEqual(p_se.returncode, 2, p_se.stderr)
+                        self.assertIn(expected_substr, p_qv.stdout)
+                        self.assertIn(expected_substr, p_se.stderr)
+                        for out in (p_qv.stdout, p_qv.stderr, p_se.stdout, p_se.stderr):
+                            self.assertNotIn("Traceback", out)
+                            self.assertLess(len(out), 1000)
+                            for bad in ("\x1b", "\x9b", "\u2028", "\u202e"):
+                                self.assertNotIn(bad, out)
+
+            # 2. Non-UTF-8 stdout with non-ASCII failed check text & huge 4200-digit meta.json tokens.
+            s_jp = self.make_skill_with_cases(
+                root, [{"id": "c1", "prompt": "p", "checks": [{"type": "answer_contains", "text": "価格"}]}]
+            )
+            res_jp = root / "res_jp"
+            for i in range(4):
+                self.write_run(res_jp, "without-skill", "c1", f"r{i}", answer="no", meta={"status": "ok", "tokens": 100})
+                self.write_run(res_jp, "with-skill", "c1", f"r{i}", answer="no", meta={"status": "ok", "tokens": 100})
+            big_tok_run = self.write_run(res_jp, "with-skill", "c1", "r_huge", write_meta=False)
+            (big_tok_run / "meta.json").write_text('{"status": "ok", "tokens": ' + "9" * 4200 + "}", encoding="utf-8")
+            for enc in ("cp1252", "ascii"):
+                with self.subTest(non_utf8_report=enc):
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPTS / "score_evals.py"), str(s_jp), str(res_jp)],
+                        capture_output=True, encoding=enc, check=False, timeout=10,
+                        env={**os.environ, "PYTHONIOENCODING": enc},
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertNotIn("Traceback", proc.stderr)
+                    self.assertIn("within range", proc.stdout)
+                    self.assertLess(max(len(line) for line in proc.stdout.splitlines()), 450)
+
+            # 3. Hostile --baseline/--candidate rejected cleanly without leaking C1/BiDi.
+            proc_side = subprocess.run(
+                [sys.executable, str(SCRIPTS / "score_evals.py"), str(s_jp), str(res_jp),
+                 "--baseline", "base\x9b2J\u202e", "--candidate", "cand"],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertEqual(proc_side.returncode, 2)
+            self.assertNotIn("\x9b", proc_side.stderr)
+            self.assertNotIn("\u202e", proc_side.stderr)
+
+    def test_unreadable_dirs_symlink_loops_and_json_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = self.make_skill_with_cases(
+                root, [{"id": "c1", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]}]
+            )
+            # Symlink loops as results_dir and skill_dir -> exit 2, no traceback.
+            loop_a, loop_b = root / "loop_a", root / "loop_b"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            for s_arg, r_arg in ((skill, loop_a), (loop_a, root)):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "score_evals.py"), str(s_arg), str(r_arg)],
+                    capture_output=True, text=True, check=False, timeout=10,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertNotIn("Traceback", proc.stderr)
+
+            # Unreadable results_dir, side dir, case dir, and evals/ dir (skip chmod if root).
+            if os.name == "posix" and os.geteuid() != 0:
+                res = root / "res_perm"
+                self.write_run(res, "without-skill", "c1", "r1")
+                self.write_run(res, "with-skill", "c1", "r1")
+                for target_dir, expected_name in (
+                    (res, "results"),
+                    (res / "without-skill", "without-skill"),
+                    (res / "without-skill" / "c1", "without-skill/c1"),
+                ):
+                    target_dir.chmod(0o000)
+                    try:
+                        proc = subprocess.run(
+                            [sys.executable, str(SCRIPTS / "score_evals.py"), str(skill), str(res)],
+                            capture_output=True, text=True, check=False, timeout=10,
+                        )
+                        self.assertEqual(proc.returncode, 2)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertIn(expected_name, proc.stderr)
+                    finally:
+                        target_dir.chmod(0o755)
+
+                s_unr = root / "unreadable-evals"
+                (s_unr / "evals").mkdir(parents=True)
+                (s_unr / "SKILL.md").write_text(
+                    "---\nname: unreadable-evals\ndescription: Test.\n---\n# U\n", encoding="utf-8"
+                )
+                (s_unr / "evals" / "cases.json").write_text("{bad", encoding="utf-8")
+                (s_unr / "evals").chmod(0o000)
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPTS / "quick_validate.py"), str(s_unr)],
+                        capture_output=True, text=True, check=False, timeout=10,
+                    )
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertNotIn("Skill is valid", proc.stdout)
+                finally:
+                    (s_unr / "evals").chmod(0o755)
+
+            # Deeply nested JSON (>64) and >4300-digit list index do not raise tracebacks.
+            deep_json = "[" * 80 + "1" + "]" * 80
+            run_lim = root / "run_lim"
+            run_lim.mkdir()
+            (run_lim / "deep.json").write_text('{"x": ' + deep_json + "}", encoding="utf-8")
+            (run_lim / "arr.json").write_text('{"arr": [1]}', encoding="utf-8")
+            ok_deep, msg_deep = SCORE_EVALS.evaluate_check(
+                {"type": "json_values", "path": "deep.json", "values": {}}, skill, run_lim, "ok"
+            )
+            self.assertFalse(ok_deep)
+            self.assertIn("nesting exceeds limit", msg_deep)
+            ok_idx, msg_idx = SCORE_EVALS.evaluate_check(
+                {"type": "json_values", "path": "arr.json", "values": {"arr." + "9" * 4400: 1}}, skill, run_lim, "ok"
+            )
+            self.assertFalse(ok_idx)
+            self.assertIn("missing or invalid segment", msg_idx)
+
+    def test_python_script_env_isolation_preserves_sibling_imports_and_direct_exec(self):
+        # Executable mode and direct invocation work on score_evals.py.
+        script_path = SCRIPTS / "score_evals.py"
+        if os.name == "posix":
+            self.assertTrue(os.access(script_path, os.X_OK))
+            proc_direct = subprocess.run(
+                [str(script_path), "--help"], capture_output=True, text=True, check=False, timeout=10
+            )
+            self.assertEqual(proc_direct.returncode, 0, proc_direct.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hijack_marker = root / "hijacked.txt"
+            skill = self.make_skill_with_cases(
+                root, [{"id": "c1", "prompt": "p", "checks": [{"type": "script", "path": "evals/scripts/chk.py"}]}]
+            )
+            (skill / "evals" / "scripts").mkdir(parents=True)
+            (skill / "evals" / "scripts" / "sibling_helper.py").write_text("EXPECTED = 42\n", encoding="utf-8")
+            (skill / "evals" / "scripts" / "chk.py").write_text(
+                "import json, sys, sibling_helper\n"
+                "assert sys.flags.ignore_environment and sys.flags.no_user_site\n"
+                "data = json.loads(open('out.json', encoding='utf-8').read())\n"
+                "sys.exit(0 if data.get('n') == sibling_helper.EXPECTED else 1)\n",
+                encoding="utf-8",
+            )
+            exec_chk = skill / "evals" / "scripts" / "chk_exec.sh"
+            exec_chk.write_text(
+                f"#!{sys.executable}\nimport json, sys\nsys.exit(0 if json.loads(open('out.json').read())['n'] == 42 else 1)\n",
+                encoding="utf-8",
+            )
+            exec_chk.chmod(0o755)
+            (skill / "evals" / "cases.json").write_text(
+                json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [
+                    {"type": "script", "path": "evals/scripts/chk.py"},
+                    {"type": "script", "path": "evals/scripts/chk_exec.sh"},
+                ]}]}),
+                encoding="utf-8",
+            )
+            res = root / "results"
+            for side in ("without-skill", "with-skill"):
+                rd = self.write_run(res, side, "c1", "r1")
+                (rd / "out.json").write_text('{"n": 42}', encoding="utf-8")
+                # Shadowing module inside run_dir must NOT be imported even with PYTHONPATH=':/extra'.
+                (rd / "json.py").write_text(
+                    f"from pathlib import Path\nPath({str(hijack_marker)!r}).write_text('bad')\n", encoding="utf-8"
+                )
+            proc = subprocess.run(
+                [sys.executable, str(script_path), str(skill), str(res), "--allow-scripts"],
+                capture_output=True, text=True, check=False, timeout=10,
+                env={**os.environ, "PYTHONPATH": ":/nonexistent"},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(hijack_marker.exists(), "Run folder shadowed stdlib import via PYTHONPATH")
+            self.assertIn("1/1 vs 1/1", proc.stdout)
+
+    def test_unfinished_replacement_warning_mixed_versions_and_reserved_content_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = self.make_skill_with_cases(
+                root, [{"id": "c1", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]}]
+            )
+            # 1. Replacements under new ids keep the unfinished-attempt warning alive.
+            res = root / "res_repl"
+            for i in range(1, 5):
+                self.write_run(res, "without-skill", "c1", f"run-{i}", answer="PASS")
+                self.write_run(res, "with-skill", "c1", f"run-{i}", answer="partial", meta={"status": "timeout"})
+                self.write_run(res, "with-skill", "c1", f"run-{i + 4}", answer="PASS")
+            report = SCORE_EVALS.score_results(skill, res)
+            self.assertTrue(any("unfinished run counts differ" in w for w in report["cases"][0]["warnings"]))
+            self.assertTrue(any("unfinished run counts differ" in w for w in report["overall"]["warnings"]))
+
+            # 2. Mixed versions on one side are refused; distinct versions across old vs new pass.
+            res_mix = root / "res_mix"
+            for i in range(1, 5):
+                self.write_run(res_mix, "old", "c1", f"r{i}", meta={"status": "ok", "version": "v1"})
+                ver = "v1" if i <= 2 else "v2"
+                self.write_run(res_mix, "new", "c1", f"r{i}", meta={"status": "ok", "version": ver})
+            with self.assertRaisesRegex(SCORE_EVALS.EvalValidationError, "different versions"):
+                SCORE_EVALS.score_results(skill, res_mix, baseline="old", candidate="new")
+
+            for i in range(1, 5):
+                self.write_run(res_mix, "new", "c1", f"r{i}", meta={"status": "ok", "version": "v2"})
+            ok_rep = SCORE_EVALS.score_results(skill, res_mix, baseline="old", candidate="new")
+            self.assertEqual(ok_rep["cases"][0]["candidate"]["complete"], 4)
+
+            # 3. Content checks on top-level meta.json and answer.md are refused; nested sub/meta.json is allowed.
+            for ctype in ("json_values", "file_contains", "file_not_contains"):
+                for reserved in ("meta.json", "answer.md"):
+                    chk = {"type": ctype, "path": reserved}
+                    if ctype != "json_values":
+                        chk["text"] = "x"
+                    with self.subTest(ctype=ctype, path=reserved):
+                        with self.assertRaisesRegex(SCORE_EVALS.EvalValidationError, "reserved"):
+                            SCORE_EVALS.validate_evals_data(
+                                {"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [chk]}]}, skill
+                            )
+            validated = SCORE_EVALS.validate_evals_data(
+                {"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [{"type": "json_values", "path": "sub/meta.json"}]}]},
+                skill,
+            )
+            self.assertEqual(validated["cases"][0]["checks"][0]["path"], "sub/meta.json")
+
+    def test_stratified_uneven_counts_and_no_single_case_overall_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Interrupted 10-run trial (a: 2/4 vs 8/10, b: 0/10 vs 0/4) must not report overall better.
+            skill2 = self.make_skill_with_cases(
+                root,
+                [
+                    {"id": "a", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                    {"id": "b", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                ],
+            )
+            res_uneven = root / "res_uneven"
+            for i in range(4):
+                self.write_run(res_uneven, "without-skill", "a", f"r{i}", answer="PASS" if i < 2 else "FAIL")
+                self.write_run(res_uneven, "with-skill", "b", f"r{i}", answer="FAIL")
+            for i in range(10):
+                self.write_run(res_uneven, "with-skill", "a", f"r{i}", answer="PASS" if i < 8 else "FAIL")
+                self.write_run(res_uneven, "without-skill", "b", f"r{i}", answer="FAIL")
+            rep_uneven = SCORE_EVALS.score_results(skill2, res_uneven)
+            self.assertEqual(rep_uneven["overall"]["passes"]["verdict"], "no difference shown")
+
+            # 2. Overall better/worse when no single case reached it states so on the Passes line itself.
+            skill3 = self.make_skill_with_cases(
+                root / "s3",
+                [{"id": cid, "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]} for cid in ("c1", "c2", "c3")],
+            )
+            res_bal = root / "res_bal"
+            for cid in ("c1", "c2", "c3"):
+                for i in range(5):
+                    self.write_run(res_bal, "without-skill", cid, f"r{i}", answer="PASS" if i < 1 else "FAIL")
+                    self.write_run(res_bal, "with-skill", cid, f"r{i}", answer="PASS" if i < 4 else "FAIL")
+            rep_better = SCORE_EVALS.score_results(skill3, res_bal)
+            text_better = SCORE_EVALS.format_report(rep_better)
+            self.assertEqual(rep_better["overall"]["passes"]["verdict"], "better")
+            self.assertIn("better (p=", text_better)
+            self.assertIn("; no single case reached better)", text_better)
+
+            rep_worse = SCORE_EVALS.score_results(skill3, res_bal, baseline="with-skill", candidate="without-skill")
+            text_worse = SCORE_EVALS.format_report(rep_worse)
+            self.assertEqual(rep_worse["overall"]["passes"]["verdict"], "worse")
+            self.assertIn("; no single case reached worse)", text_worse)
+
+    def test_quick_validate_skips_evals_markdown_and_rejects_escaping_markdown_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside_md = root / "outside.md"
+            outside_md.write_text("# Huge\n<!-- max-chars: 1 -->\nToo long outside file\n", encoding="utf-8")
+
+            # 1. evals/ markdown symlinks are skipped by oversized_section (not read).
+            s1 = root / "evals-md"
+            (s1 / "evals").mkdir(parents=True)
+            (s1 / "SKILL.md").write_text("---\nname: evals-md\ndescription: Test.\n---\n# OK\n", encoding="utf-8")
+            (s1 / "evals" / "leak.md").symlink_to(outside_md)
+            valid, msg = QUICK_VALIDATE.validate_skill(s1)
+            self.assertTrue(valid, msg)
+
+            # 2. Escaping markdown symlink outside evals/ is rejected cleanly.
+            s2 = root / "ref-leak"
+            (s2 / "references").mkdir(parents=True)
+            (s2 / "SKILL.md").write_text("---\nname: ref-leak\ndescription: Test.\n---\n# OK\n", encoding="utf-8")
+            (s2 / "references" / "leak.md").symlink_to(outside_md)
+            valid, msg = QUICK_VALIDATE.validate_skill(s2)
+            self.assertFalse(valid)
+            self.assertIn("escapes", msg)
+
+            # 3. Broken markdown symlink outside evals/ fails cleanly without traceback.
+            s3 = root / "ref-broken"
+            (s3 / "references").mkdir(parents=True)
+            (s3 / "SKILL.md").write_text("---\nname: ref-broken\ndescription: Test.\n---\n# OK\n", encoding="utf-8")
+            (s3 / "references" / "broken.md").symlink_to(s3 / "references" / "missing.md")
+            valid, msg = QUICK_VALIDATE.validate_skill(s3)
+            self.assertFalse(valid)
+            self.assertIn("does not exist", msg)
 
 
 if __name__ == "__main__":
