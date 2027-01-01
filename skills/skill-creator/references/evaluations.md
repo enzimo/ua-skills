@@ -50,17 +50,20 @@ fields):
 ## Running Both Sides Cleanly
 
 Write and freeze `evals/cases.json` before improving the skill or starting runs.
-Base most checks on what the person asked for; mark any check of skill-only field
-names as format knowledge when reporting results.
+Write prompts as a person would really ask, without repeating the skill's rules
+in the prompt or input files. Keep format-knowledge checks (rules or field names
+only the skill knows) out of `cases.json` and report them separately.
 
 1. Keep results outside the skill folder. In Universal Agents, installed skills
    are read-only, so edit and test against a draft copy in the task folder.
 2. Give the `with-skill` (or `old`/`new`) side a copy of the skill **without
    `evals/`**. Give `without-skill` no skill path and confirm the skill is not
    installed or discoverable in its environment or folder.
-3. Start each run in its own empty, neutrally named folder outside the checkout
-   holding only that case's `files` copied by filename. Pass only the prompt and
-   input files—never `cases.json`, checks, expected answers, or the word "test".
+3. Start each helper with its working folder set to its own empty, neutrally
+   named folder outside every repository (a helper started in the repository may
+   receive its `AGENTS.md` or `CLAUDE.md`), holding only that case's `files`.
+   Pass only the prompt and input files—never `cases.json`, checks, expected
+   answers, or the word "test".
 4. Run at least 4 fresh attempts per case per side using fresh helpers/subagents
    or fresh conversations, alternating sides with balanced concurrency. Where
    neither exists, prepare the neutral folders and prompts and ask the person to
@@ -69,9 +72,10 @@ names as format knowledge when reporting results.
    save the reply in `answer.md`, and write `meta.json` yourself (never let the
    helper write it): `{"status": "ok"}`, plus optional measured `tokens`
    (non-negative int) and `seconds` (non-negative finite number; never estimate).
-6. Inspect transcripts where available for reads of `evals/` or of the skill on
-   the `without-skill` side; mark any contaminated run non-`"ok"` so it counts as
-   missing, and state when transcripts could not be checked.
+6. Inspect transcripts before scoring for reads of `evals/` or of the skill on
+   `without-skill`, and state when transcripts cannot be checked. Mark bad runs
+   non-`"ok"`; replace a run only for contamination, timeout, or runtime error,
+   on both sides alike, and list every replacement in the report.
 
 ## Scoring, Verdicts, and Packaging
 
@@ -81,9 +85,10 @@ python skills/skill-creator/scripts/score_evals.py <skill-dir> <results-dir> \
   [--baseline without-skill] [--candidate with-skill] [--allow-scripts]
 ```
 
-- Missing `meta.json`, any status other than `"ok"`, missing/empty `answer.md`,
-  or a run absent on one side is reported as `missing` with its reason (never
-  pass or fail). Unequal missing counts print a warning.
+- A run passes only when every check in its case passes. Missing `meta.json`,
+  any status other than `"ok"`, missing/empty `answer.md`, or a run absent on
+  one side is reported as `missing` with its reason (never pass or fail).
+  Unequal missing counts print a warning.
 - **Verdict rule** (needs `>= 4` complete runs per side; fewer prints `not enough runs (needs 4 per side)`):
   - `passes`: two-sided Fisher exact test (`p <= 0.05`) -> `better`, `worse`, or
     `no difference shown`. At 4 runs per side only 4/4 vs 0/4 crosses `0.05` (at
