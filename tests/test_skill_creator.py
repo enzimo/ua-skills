@@ -1,9 +1,11 @@
+import ast
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -669,6 +671,415 @@ class EvalValidationAndPathContainmentTests(unittest.TestCase):
             valid, msg = QUICK_VALIDATE.validate_skill(skill3)
             self.assertFalse(valid)
             self.assertIn("directory", msg)
+
+
+class EvalScoringCheckTests(unittest.TestCase):
+    def make_skill(self, root: Path, name: str = "sample-skill") -> Path:
+        skill_dir = root / name
+        (skill_dir / "evals" / "scripts").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Sample skill.\n---\n\n# Sample\n",
+            encoding="utf-8",
+        )
+        return skill_dir
+
+    def test_all_builtin_check_types_and_edge_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill(root)
+            run_dir = root / "run-1"
+            run_dir.mkdir()
+            outside = root / "secret.txt"
+            outside.write_text("secret-token\n", encoding="utf-8")
+
+            (run_dir / "report.txt").write_text("status: ready\n", encoding="utf-8")
+            (run_dir / "subdir").mkdir()
+            (run_dir / "binary.dat").write_bytes(b"\xff\xfe\x00")
+            (run_dir / "escape.txt").symlink_to(outside)
+            (run_dir / "data.json").write_text(
+                json.dumps(
+                    {
+                        "flag": True,
+                        "count": 1,
+                        "nested": {"items": [{"name": "alpha", "ok": False}]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (run_dir / "bad.json").write_text('{"a": 1, "a": 2}', encoding="utf-8")
+            answer = "All tasks finished cleanly."
+
+            cases = [
+                ("file_exists_pass", {"type": "file_exists", "path": "report.txt"}, True),
+                ("file_exists_missing", {"type": "file_exists", "path": "nope.txt"}, False),
+                ("file_exists_dir", {"type": "file_exists", "path": "subdir"}, False),
+                ("file_exists_escape", {"type": "file_exists", "path": "escape.txt"}, False),
+                ("answer_contains_pass", {"type": "answer_contains", "text": "finished"}, True),
+                ("answer_contains_fail", {"type": "answer_contains", "text": "missing"}, False),
+                ("answer_not_contains_pass", {"type": "answer_not_contains", "text": "TODO"}, True),
+                ("answer_not_contains_fail", {"type": "answer_not_contains", "text": "finished"}, False),
+                ("file_contains_pass", {"type": "file_contains", "path": "report.txt", "text": "ready"}, True),
+                ("file_contains_missing_file", {"type": "file_contains", "path": "nope.txt", "text": "x"}, False),
+                ("file_contains_escape", {"type": "file_contains", "path": "escape.txt", "text": "secret"}, False),
+                ("file_not_contains_pass", {"type": "file_not_contains", "path": "report.txt", "text": "ERR"}, True),
+                ("file_not_contains_fail", {"type": "file_not_contains", "path": "report.txt", "text": "ready"}, False),
+                ("file_not_contains_missing_file", {"type": "file_not_contains", "path": "nope.txt", "text": "x"}, False),
+                ("file_not_contains_unreadable", {"type": "file_not_contains", "path": "binary.dat", "text": "x"}, False),
+                ("file_not_contains_escape", {"type": "file_not_contains", "path": "escape.txt", "text": "other"}, False),
+                ("json_valid_only", {"type": "json_values", "path": "data.json", "values": {}}, True),
+                ("json_duplicate_key_fails", {"type": "json_values", "path": "bad.json", "values": {}}, False),
+                (
+                    "json_nested_pass",
+                    {
+                        "type": "json_values",
+                        "path": "data.json",
+                        "values": {"flag": True, "count": 1, "nested.items.0.name": "alpha", "nested.items.0.ok": False},
+                    },
+                    True,
+                ),
+                ("json_bool_vs_int_fail", {"type": "json_values", "path": "data.json", "values": {"flag": 1}}, False),
+                ("json_int_vs_bool_fail", {"type": "json_values", "path": "data.json", "values": {"count": True}}, False),
+                ("json_list_oob", {"type": "json_values", "path": "data.json", "values": {"nested.items.5.name": "x"}}, False),
+                ("json_non_ascii_index", {"type": "json_values", "path": "data.json", "values": {"nested.items.\u0660.name": "alpha"}}, False),
+            ]
+            for label, check, expected in cases:
+                with self.subTest(label=label):
+                    ok, reason = SCORE_EVALS.evaluate_check(check, skill_dir, run_dir, answer)
+                    self.assertEqual(ok, expected, f"{label}: {reason}")
+
+    def test_script_check_opt_in_cwd_start_failure_and_process_group_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill(root)
+            run_dir = root / "run-1"
+            run_dir.mkdir()
+            (run_dir / "marker.txt").write_text("present\n", encoding="utf-8")
+
+            ok_py = skill_dir / "evals" / "scripts" / "ok.py"
+            ok_py.write_text(
+                "from pathlib import Path; import sys\n"
+                "sys.exit(0 if Path('marker.txt').is_file() else 1)\n",
+                encoding="utf-8",
+            )
+            fail_py = skill_dir / "evals" / "scripts" / "fail.py"
+            fail_py.write_text("import sys; print('check failed here'); sys.exit(3)\n", encoding="utf-8")
+            sh_ok = skill_dir / "evals" / "scripts" / "ok.sh"
+            sh_ok.write_text("#!/bin/sh\ntest -f marker.txt\n", encoding="utf-8")
+            sh_ok.chmod(0o755)
+            bad_shebang = skill_dir / "evals" / "scripts" / "bad.sh"
+            bad_shebang.write_text("#!/nonexistent/ua_missing_interp\nexit 0\n", encoding="utf-8")
+            bad_shebang.chmod(0o755)
+            spawner = skill_dir / "evals" / "scripts" / "spawner.py"
+            spawner.write_text(
+                "import subprocess, sys, time\n"
+                "subprocess.Popen([sys.executable, '-c', "
+                "\"import time; from pathlib import Path; time.sleep(0.45); Path('late.txt').write_text('leaked')\"])\n"
+                "time.sleep(10)\n",
+                encoding="utf-8",
+            )
+
+            # Without allow_scripts, script checks are refused without running.
+            with self.assertRaises(SCORE_EVALS.ScriptExecutionDisabledError):
+                SCORE_EVALS.evaluate_check({"type": "script", "path": "evals/scripts/ok.py"}, skill_dir, run_dir, "ok")
+
+            # Python and executable shell scripts run with cwd=run_dir.
+            ok, _ = SCORE_EVALS.evaluate_check(
+                {"type": "script", "path": "evals/scripts/ok.py"}, skill_dir, run_dir, "ok", allow_scripts=True
+            )
+            self.assertTrue(ok)
+            ok, _ = SCORE_EVALS.evaluate_check(
+                {"type": "script", "path": "evals/scripts/ok.sh"}, skill_dir, run_dir, "ok", allow_scripts=True
+            )
+            self.assertTrue(ok)
+
+            # Non-zero exit fails with bounded output tail.
+            ok, reason = SCORE_EVALS.evaluate_check(
+                {"type": "script", "path": "evals/scripts/fail.py"}, skill_dir, run_dir, "ok", allow_scripts=True
+            )
+            self.assertFalse(ok)
+            self.assertIn("exit 3", reason)
+            self.assertIn("check failed here", reason)
+
+            # Script that fails to start stops scoring via ScriptExecutionError (not a failed run).
+            with self.assertRaises(SCORE_EVALS.ScriptExecutionError):
+                SCORE_EVALS.evaluate_check(
+                    {"type": "script", "path": "evals/scripts/bad.sh"}, skill_dir, run_dir, "ok", allow_scripts=True
+                )
+
+            # Timed-out script has its whole process group killed so child cannot write later.
+            ok, reason = SCORE_EVALS.evaluate_check(
+                {"type": "script", "path": "evals/scripts/spawner.py"},
+                skill_dir,
+                run_dir,
+                "ok",
+                allow_scripts=True,
+                script_timeout=0.15,
+            )
+            self.assertFalse(ok)
+            self.assertIn("timed out", reason)
+            time.sleep(0.65)
+            self.assertFalse((run_dir / "late.txt").exists(), "Child process survived timeout and wrote to run folder")
+
+    def test_score_evals_imports_stdlib_only_without_network_or_model_clients(self):
+        tree = ast.parse((SCRIPTS / "score_evals.py").read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        forbidden = {"urllib", "http", "socket", "ssl", "ftplib", "smtplib", "requests", "httpx", "openai", "anthropic", "boto3"}
+        self.assertTrue(imported.isdisjoint(forbidden), f"Forbidden imports: {imported & forbidden}")
+        self.assertTrue(imported.issubset(sys.stdlib_module_names), f"Non-stdlib imports: {imported - sys.stdlib_module_names}")
+
+
+class EvalVerdictTableTests(unittest.TestCase):
+    def test_pass_and_metric_verdict_table(self):
+        pass_table = [
+            ("3_vs_0_too_few", (0, 3, 3, 3), "not enough runs (needs 4 per side)", None),
+            ("4_vs_0_better", (0, 4, 4, 4), "better", 2 / 70),
+            ("0_vs_4_worse", (4, 4, 0, 4), "worse", 2 / 70),
+            ("4_vs_1_no_diff", (1, 4, 4, 4), "no difference shown", 8 / 56),
+            ("5_vs_1_better", (1, 5, 5, 5), "better", 10 / 210),
+            ("equal_all_pass", (4, 4, 4, 4), "no difference shown", 1.0),
+            ("equal_half_pass", (2, 4, 2, 4), "no difference shown", 1.0),
+            ("equal_zero_pass", (0, 4, 0, 4), "no difference shown", 1.0),
+            ("unequal_counts_sufficient", (0, 5, 4, 4), "better", 1 / 126),
+            ("unequal_counts_too_few", (0, 5, 3, 3), "not enough runs (needs 4 per side)", None),
+            ("large_counts_no_overflow", (5000, 10000, 5100, 10000), "no difference shown", None),
+        ]
+        for label, args, expected_verdict, expected_p in pass_table:
+            with self.subTest(label=label):
+                res = SCORE_EVALS.compare_passes(*args)
+                self.assertEqual(res["verdict"], expected_verdict)
+                if expected_p is not None:
+                    self.assertAlmostEqual(res["p_value"], expected_p, places=6)
+                elif expected_verdict.startswith("not enough"):
+                    self.assertIsNone(res["p_value"])
+                else:
+                    self.assertAlmostEqual(res["p_value"], 0.161, places=2)
+
+        # Independent verdicts: more passes at higher cost never hides cost.
+        higher_cost = SCORE_EVALS.compare_sides(
+            0, 4, 4, 4,
+            base_tokens=[100, 110, 120, 130], cand_tokens=[200, 210, 220, 230],
+            base_seconds=[1.0, 1.1, 1.2, 1.3], cand_seconds=[2.0, 2.1, 2.2, 2.3],
+        )
+        self.assertEqual(higher_cost["passes"]["verdict"], "better")
+        self.assertEqual(higher_cost["tokens"]["verdict"], "dearer")
+        self.assertEqual(higher_cost["seconds"]["verdict"], "slower")
+
+        # Independent verdicts: equal passes at lower cost keeps passes as no difference shown.
+        lower_cost = SCORE_EVALS.compare_sides(
+            4, 4, 4, 4,
+            base_tokens=[200, 210, 220, 230], cand_tokens=[100, 110, 120, 130],
+            base_seconds=[2.0, 2.1, 2.2, 2.3], cand_seconds=[1.0, 1.1, 1.2, 1.3],
+        )
+        self.assertEqual(lower_cost["passes"]["verdict"], "no difference shown")
+        self.assertEqual(lower_cost["tokens"]["verdict"], "cheaper")
+        self.assertEqual(lower_cost["seconds"]["verdict"], "faster")
+
+        # Overlapping, touching, equal, and under-minimum numeric metrics.
+        self.assertEqual(SCORE_EVALS.compare_metric([10, 20, 15, 18], [20, 25, 30, 22], "cheaper", "dearer")["verdict"], "no difference shown")
+        self.assertEqual(SCORE_EVALS.compare_metric([10, 10, 10, 10], [10, 10, 10, 10], "cheaper", "dearer")["verdict"], "no difference shown")
+        self.assertEqual(SCORE_EVALS.compare_metric([10, 11, 12], [1, 2, 3], "cheaper", "dearer")["verdict"], "not enough runs (needs 4 per side)")
+        self.assertIsNone(SCORE_EVALS.compare_metric([], [], "cheaper", "dearer"))
+
+
+class EvalResultsAndCliTests(unittest.TestCase):
+    def make_skill_with_cases(self, root: Path, cases: list[dict]) -> Path:
+        skill_dir = root / "demo-skill"
+        (skill_dir / "evals").mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo-skill\ndescription: Demo skill.\n---\n\n# Demo\n",
+            encoding="utf-8",
+        )
+        (skill_dir / "evals" / "cases.json").write_text(
+            json.dumps({"version": 1, "cases": cases}), encoding="utf-8"
+        )
+        return skill_dir
+
+    def write_run(
+        self,
+        results_dir: Path,
+        side: str,
+        case_id: str,
+        run_id: str,
+        *,
+        answer: str | None = "PASS",
+        meta: dict | None = None,
+        write_meta: bool = True,
+    ) -> Path:
+        run_dir = results_dir / side / case_id / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if answer is not None:
+            (run_dir / "answer.md").write_text(answer, encoding="utf-8")
+        if write_meta:
+            (run_dir / "meta.json").write_text(json.dumps(meta if meta is not None else {"status": "ok"}), encoding="utf-8")
+        return run_dir
+
+    def test_missing_and_cutoff_runs_are_never_scored_and_asymmetry_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill_with_cases(
+                root,
+                [{"id": "c1", "prompt": "Say PASS", "checks": [{"type": "answer_contains", "text": "PASS"}]}],
+            )
+            res_dir = root / "results"
+            # Baseline: 8 complete passing runs.
+            for i in range(1, 9):
+                self.write_run(res_dir, "without-skill", "c1", f"run-{i}", answer="PASS", meta={"status": "ok", "tokens": 100 + i})
+            # Candidate: 4 complete passing runs + 4 missing/cut-off runs of different kinds.
+            for i in range(1, 5):
+                self.write_run(res_dir, "with-skill", "c1", f"run-{i}", answer="PASS", meta={"status": "ok", "tokens": 50 + i})
+            # Partial answer.md WITHOUT meta.json must be missing, never pass or fail.
+            self.write_run(res_dir, "with-skill", "c1", "run-5", answer="PASS partial", write_meta=False)
+            # Non-ok status.
+            self.write_run(res_dir, "with-skill", "c1", "run-6", answer="PASS", meta={"status": "timeout"})
+            # Empty answer.md even with status=ok.
+            self.write_run(res_dir, "with-skill", "c1", "run-7", answer="   \n", meta={"status": "ok"})
+            # run-8 absent on candidate side -> missing on this side.
+
+            report = SCORE_EVALS.score_results(skill_dir, res_dir)
+            case = report["cases"][0]
+            self.assertEqual(case["baseline"]["complete"], 8)
+            self.assertEqual(case["baseline"]["missing"], 0)
+            self.assertEqual(case["candidate"]["complete"], 4)
+            self.assertEqual(case["candidate"]["missing"], 4)
+            self.assertEqual(case["candidate"]["passes"], 4)
+            reasons = dict(case["candidate"]["missing_runs"])
+            self.assertIn("missing meta.json", reasons["run-5"])
+            self.assertIn("timeout", reasons["run-6"])
+            self.assertIn("empty answer.md", reasons["run-7"])
+            self.assertIn("missing on this side", reasons["run-8"])
+            self.assertTrue(case["warnings"])
+            self.assertIn("missing run counts differ", case["warnings"][0])
+            text = SCORE_EVALS.format_report(report)
+            self.assertIn("4 complete, 4 missing (of 8)", text)
+            self.assertIn("Warning: missing run counts differ", text)
+
+    def test_overall_pooling_rules_and_warnings(self):
+        # 1. Missing runs changing case mix: easy 9/9 both sides; hard 0/9 cand, 9 missing base.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill_with_cases(
+                root,
+                [
+                    {"id": "easy", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                    {"id": "hard", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                ],
+            )
+            res_dir = root / "results"
+            for i in range(1, 10):
+                self.write_run(res_dir, "without-skill", "easy", f"r{i}", answer="PASS")
+                self.write_run(res_dir, "with-skill", "easy", f"r{i}", answer="PASS")
+                self.write_run(res_dir, "without-skill", "hard", f"r{i}", answer="cut off", write_meta=False)
+                self.write_run(res_dir, "with-skill", "hard", f"r{i}", answer="FAIL")
+            report = SCORE_EVALS.score_results(skill_dir, res_dir)
+            self.assertEqual(report["overall"]["left_out"], ["hard"])
+            self.assertEqual(report["overall"]["passes"]["verdict"], "no difference shown")
+            self.assertTrue(any("missing run counts differ" in w for w in report["overall"]["warnings"]))
+
+        # 2. One case driving overall passes + opposite-direction warning.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill_with_cases(
+                root,
+                [
+                    {"id": "c1", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                    {"id": "c2", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                    {"id": "c3", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                ],
+            )
+            res_dir = root / "results"
+            for i in range(1, 6):
+                self.write_run(res_dir, "without-skill", "c1", f"r{i}", answer="FAIL")
+                self.write_run(res_dir, "with-skill", "c1", f"r{i}", answer="PASS")
+                for cid in ("c2", "c3"):
+                    self.write_run(res_dir, "without-skill", cid, f"r{i}", answer="PASS")
+                    self.write_run(res_dir, "with-skill", cid, f"r{i}", answer="PASS")
+            report = SCORE_EVALS.score_results(skill_dir, res_dir)
+            self.assertEqual(report["overall"]["passes"]["verdict"], "better")
+            self.assertTrue(any("only one case (c1)" in w for w in report["overall"]["warnings"]))
+
+            # Make c2 worse (3/5 vs 5/5) while c3 also improves (0/5 -> 5/5) -> overall better with opposite warning.
+            for i in range(1, 6):
+                self.write_run(res_dir, "without-skill", "c3", f"r{i}", answer="FAIL")
+                self.write_run(res_dir, "with-skill", "c2", f"r{i}", answer="PASS" if i <= 3 else "FAIL")
+            report2 = SCORE_EVALS.score_results(skill_dir, res_dir)
+            self.assertEqual(report2["overall"]["passes"]["verdict"], "better")
+            self.assertTrue(any("opposite direction: c2" in w for w in report2["overall"]["warnings"]))
+
+        # 3. Different-scale cases where raw pooling would overlap, but per-case tokens both halve.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill_with_cases(
+                root,
+                [
+                    {"id": "small", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                    {"id": "large", "prompt": "p", "checks": [{"type": "answer_contains", "text": "PASS"}]},
+                ],
+            )
+            res_dir = root / "results"
+            for i in range(4):
+                self.write_run(res_dir, "without-skill", "small", f"r{i}", meta={"status": "ok", "tokens": 1000 + i * 25, "seconds": 10.0 + i})
+                self.write_run(res_dir, "with-skill", "small", f"r{i}", meta={"status": "ok", "tokens": 500 + i * 10, "seconds": 5.0 + i * 0.2})
+                self.write_run(res_dir, "without-skill", "large", f"r{i}", meta={"status": "ok", "tokens": 10000 + i * 250, "seconds": 100.0 + i})
+                self.write_run(res_dir, "with-skill", "large", f"r{i}", meta={"status": "ok", "tokens": 5000 + i * 100, "seconds": 50.0 + i * 0.5})
+            report = SCORE_EVALS.score_results(skill_dir, res_dir)
+            self.assertEqual(report["overall"]["tokens"], "cheaper in 2 of 2 cases, dearer in none")
+            self.assertEqual(report["overall"]["seconds"], "faster in 2 of 2 cases, slower in none")
+            text = SCORE_EVALS.format_report(report)
+            self.assertIn("not independent evidence about other tasks", text)
+
+    def test_cli_end_to_end_custom_sides_scripts_flag_and_start_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill_dir = self.make_skill_with_cases(
+                root,
+                [{"id": "c1", "prompt": "p", "checks": [{"type": "script", "path": "evals/scripts/check.py"}]}],
+            )
+            (skill_dir / "evals" / "scripts").mkdir(parents=True)
+            (skill_dir / "evals" / "scripts" / "check.py").write_text(
+                "from pathlib import Path; import sys; sys.exit(0 if Path('ok.txt').exists() else 1)\n",
+                encoding="utf-8",
+            )
+            res_dir = root / "results"
+            for i in range(4):
+                self.write_run(res_dir, "old", "c1", f"r{i}")
+                run_new = self.write_run(res_dir, "new", "c1", f"r{i}")
+                (run_new / "ok.txt").write_text("yes\n", encoding="utf-8")
+
+            # Without --allow-scripts -> exit 2 naming the script.
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "score_evals.py"), str(skill_dir), str(res_dir), "--baseline", "old", "--candidate", "new"],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("evals/scripts/check.py", proc.stderr)
+
+            # With --allow-scripts -> exit 0 and verdict better.
+            proc_ok = subprocess.run(
+                [sys.executable, str(SCRIPTS / "score_evals.py"), str(skill_dir), str(res_dir), "--baseline", "old", "--candidate", "new", "--allow-scripts"],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+            self.assertIn("0/4 vs 4/4 -> better", proc_ok.stdout)
+
+            # Script failing to start stops scoring with exit 2.
+            bad_sh = skill_dir / "evals" / "scripts" / "bad.sh"
+            bad_sh.write_text("#!/nonexistent/interp\nexit 0\n", encoding="utf-8")
+            bad_sh.chmod(0o755)
+            (skill_dir / "evals" / "cases.json").write_text(
+                json.dumps({"version": 1, "cases": [{"id": "c1", "prompt": "p", "checks": [{"type": "script", "path": "evals/scripts/bad.sh"}]}]}),
+                encoding="utf-8",
+            )
+            proc_bad = subprocess.run(
+                [sys.executable, str(SCRIPTS / "score_evals.py"), str(skill_dir), str(res_dir), "--baseline", "old", "--candidate", "new", "--allow-scripts"],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            self.assertEqual(proc_bad.returncode, 2)
+            self.assertIn("failed to start", proc_bad.stderr)
 
 
 if __name__ == "__main__":
