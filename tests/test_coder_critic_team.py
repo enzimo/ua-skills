@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -137,6 +138,9 @@ LENSES["security"] = "n/a: no new input surface or credentials."
 
 
 def item(lens, severity, title, **extra):
+    if severity == "blocking":  # what a blocking critique must carry
+        extra = {"where": "src/relay/delivery/worker.py:12",
+                 "detail": "Traced from the worker loop.", **extra}
     return {"lens": lens, "severity": severity, "title": title, **extra}
 
 
@@ -1770,6 +1774,478 @@ class AuditRegressionTest(unittest.TestCase):
             fh.write("[]\n")
         msg = self.d.refused("state", str(self.d.run))
         self.assertIn("is corrupt", msg)
+
+
+class CompetingPlansTest(unittest.TestCase):
+    """The 10% draw, what a drawn run records, and the trial's verdict."""
+
+    PLANS = {"usual": "B", "chosen": "A", "minutes": 24,
+             "models": {"A": "m1", "B": "m2", "judge": "m1", "reviewer": "m1"},
+             "gains": [{"kind": "defect", "review_found": False, "text": "B loses the token",
+                        "evidence": "worker.py:88"}]}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.d = Driver(self.base)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def drawn(self, yes=True):
+        return mock.patch.object(cct, "PLAN_DRAW_PERCENT", 100 if yes else 0)
+
+    def refuse(self, **extra) -> str:
+        msg = self.d.refused("init", str(self.d.run), "--brief", str(self.d.brief_file(**extra)))
+        self.assertFalse(self.d.run.exists())
+        return msg
+
+    def recorded(self):
+        return cct.Run(self.d.run).brief["competing_plans"]
+
+    def test_the_draw_is_repeatable_and_close_to_ten_percent(self):
+        brief = {"repo": {"branch": "feat/x"}}
+        draws = [cct.plan_drawn(Path(f"/runs/r{n}"), brief) for n in range(5000)]
+        self.assertEqual(draws, [cct.plan_drawn(Path(f"/else/r{n}"), brief) for n in range(5000)])
+        self.assertTrue(0.085 < sum(draws) / 5000 < 0.115, sum(draws))
+
+    def test_a_drawn_run_waits_for_the_plans_and_hides_them_from_the_workers(self):
+        with self.drawn():
+            self.assertIn("was drawn for competing plans", self.refuse())
+            self.assertIn("G1 held", self.d.init(competing_plans=self.PLANS))
+        self.assertEqual(self.recorded()["arm"], "drawn")
+        seen = (self.d.run / "brief.md").read_text() + self.d.call(
+            "turn", str(self.d.run), "--for", "coder", "--full")
+        self.assertNotIn("loses the token", seen)
+        self.assertNotIn("ompeting", seen)
+
+    def test_an_undrawn_run_gets_plans_only_on_request(self):
+        with self.drawn(False):
+            self.assertIn("was not drawn", self.refuse(competing_plans=self.PLANS))
+            self.assertIn("is marked", self.refuse(competing_plans={"requested": True}))
+            self.d.init(competing_plans={**self.PLANS, "requested": True})
+        self.assertEqual(self.recorded()["arm"], "requested")
+
+    def test_an_undrawn_run_starts_as_before(self):
+        with self.drawn(False):
+            self.d.init()
+        self.assertEqual(self.recorded(), {"arm": "not_drawn"})
+
+    def test_an_existing_pull_request_is_never_drawn(self):
+        with self.drawn():
+            self.d.init(pull_request={"url": "https://github.com/example-owner/relay/pull/1"})
+        self.assertEqual(self.recorded(), {"arm": "not_eligible"})
+
+    def test_a_skip_is_recorded_as_drawn(self):
+        with self.drawn():
+            self.refuse(competing_plans={"skipped": " "})
+            self.d.init(competing_plans={"skipped": "nothing to design"})
+        self.assertEqual(self.recorded(), {"arm": "drawn", "skipped": "nothing to design"})
+
+    def test_incomplete_plans_are_refused(self):
+        gain = self.PLANS["gains"][0]
+        cases = [({"usual": "C"}, "not one of A, B"), ({"minutes": 0}, "'minutes'"),
+                 ({"minutes": True}, "'minutes'"), ({"models": {"A": "m"}}, "'B'"),
+                 ({"gains": []}, "list what it gained"), ({"gains": None}, "'gains'"),
+                 ({"gains": [{**gain, "review_found": "no"}]}, "'review_found'"),
+                 ({"gains": [{**gain, "evidence": ""}]}, "'evidence'"),
+                 ({"gains": [{**gain, "kind": "nice"}]}, "not one of defect")]
+        with self.drawn():
+            for change, expected in cases:
+                with self.subTest(change=change):
+                    self.assertIn(expected, self.refuse(competing_plans={**self.PLANS, **change}))
+
+    def test_acceptance_says_whether_each_gain_held(self):
+        with self.drawn():
+            self.d.init(competing_plans=self.PLANS)
+        turn = {"type": "acceptance", "criteria": [
+            {"id": f"A{n}", "status": "met", "evidence": "read"} for n in range(1, 6)]}
+        path = self.d.run / "turns" / "lead-input.json"
+        for gains in (None, [{"id": "G1", "held": "yes", "evidence": "e"}],
+                      [{"id": "G1", "held": True}], [{"id": "G2", "held": True, "evidence": "e"}]):
+            with self.subTest(gains=gains):
+                path.write_text(json.dumps({**turn, **({"plan_gains": gains} if gains else {})}))
+                self.d.refused("post", str(self.d.run), "--actor", "lead", "--file", str(path))
+        stats = cct.compute_stats(cct.Run(self.d.run))
+        self.assertIsNone(stats["competing_plans"]["gains"][0]["held"])
+        self.d.post(3, {**turn, "plan_gains": [{"id": "G1", "held": True, "evidence": "a.py:1"}]})
+        stats = cct.compute_stats(cct.Run(self.d.run))
+        self.assertTrue(stats["competing_plans"]["gains"][0]["held"])
+        self.assertTrue(cct.added_signal(stats))
+        self.assertIn("the other one was chosen, and the other plan gave 1 gain, 1 held",
+                      render.render(stats, "page"))
+
+    def test_plan_gains_without_competing_plans_are_refused(self):
+        with self.drawn(False):
+            self.d.init()
+        path = self.d.run / "turns" / "lead-input.json"
+        path.write_text(json.dumps({"type": "acceptance", "criteria": [
+            {"id": f"A{n}", "status": "met", "evidence": "read"} for n in range(1, 6)],
+            "plan_gains": [{"id": "G1", "held": True, "evidence": "e"}]}))
+        self.assertIn("no competing-plan gains", self.d.refused(
+            "post", str(self.d.run), "--actor", "lead", "--file", str(path)))
+
+    def test_only_a_held_defect_the_review_missed_is_signal(self):
+        good = {"kind": "defect", "review_found": False, "held": True}
+        for change, expected in (({}, True), ({"kind": "improvement"}, False),
+                                 ({"review_found": True}, False), ({"held": False}, False),
+                                 ({"held": None}, False)):
+            with self.subTest(change=change):
+                self.assertIs(cct.added_signal(
+                    {"competing_plans": {"gains": [{**good, **change}]}}), expected)
+
+    def test_the_verdict_follows_the_rule_set_in_advance(self):
+        for runs, hits, expected in ((0, 0, "too early"), (9, 9, "too early"), (10, 3, "adds signal"),
+                                     (10, 2, "undecided"), (10, 1, "does not add"),
+                                     (19, 5, "undecided"), (20, 5, "does not add"),
+                                     (20, 6, "adds signal")):
+            with self.subTest(runs=runs, hits=hits):
+                self.assertTrue(cct.trial_verdict(runs, hits).startswith(expected))
+
+    def test_experiment_compares_closed_runs_and_ignores_the_rest(self):
+        with self.drawn():
+            self.d.init(competing_plans=self.PLANS)
+        stats = cct.compute_stats(cct.Run(self.d.run))
+        stats["run"]["status"] = "ready_to_merge"
+        stats["competing_plans"]["gains"][0]["held"] = True
+        out = self.base / "all"
+
+        def put(name, title, **change):
+            s = json.loads(json.dumps(stats))
+            s["run"]["title"] = title
+            s["run"]["status"] = change.pop("status", "ready_to_merge")
+            s.update(change)
+            (out / name).mkdir(parents=True)
+            (out / name / "stats.json").write_text(json.dumps(s))
+
+        put("a", "a")
+        put("a-copy", "a")
+        put("b", "b", competing_plans={"arm": "drawn", "skipped": "nothing to design"})
+        put("c", "c", competing_plans={"arm": "not_drawn"})
+        put("d", "d", competing_plans={"arm": "not_drawn"}, status="abandoned")
+        put("e", "e", competing_plans={**stats["competing_plans"], "arm": "requested"})
+        put("f", "f", competing_plans=None)
+        (out / "f" / "deep").mkdir()
+        (out / "f" / "deep" / "stats.json").write_text("[]")
+        text = self.d.call("experiment", str(out))
+        self.assertIn("3 closed run(s), 2 drawn, 1 not drawn; 1 open or abandoned", text)
+        self.assertIn("Skipped: b: nothing to design", text)
+        self.assertIn("Drawn runs with two plans: 1", text)
+        self.assertIn("the fix held: 1 (100%)", text)
+        self.assertIn("Verdict: too early: 1 of 10", text)
+        self.assertRegex(text, r"minutes, planning included +12\.0 +0\.0")
+        self.assertIn("is not a folder", self.d.refused("experiment", str(out / "none")))
+
+
+class ReadinessTest(unittest.TestCase):
+    """What a blocking critique, a final checkpoint and a ready_to_merge close must show."""
+
+    CRITERIA = [
+        {"id": "A1", "text": "Retries 5xx", "layer": "L1", "check": "test -f src/a.py"},
+        {"id": "A2", "text": "Bounded", "layer": "L1", "check": "test -f src/a.py"},
+        {"id": "A3", "text": "No duplicate sends", "layer": "L2"},
+    ]
+    PASS = {"passed": 5, "failed": 0}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Driver(Path(self.tmp.name))
+        self.minute = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def post(self, turn) -> str:
+        self.minute += 2
+        return self.d.post(self.minute, turn)
+
+    def refuse(self, turn) -> str:
+        first = turn[0] if isinstance(turn, list) else turn
+        path = self.d.run / "turns" / "lead-input.json"
+        path.write_text(json.dumps(turn))
+        before = (self.d.run / "ledger.jsonl").read_text()
+        msg = self.d.refused("post", str(self.d.run), "--actor",
+                             cct.ACTOR_OF.get(first["type"], "lead"), "--file", str(path))
+        self.assertEqual((self.d.run / "ledger.jsonl").read_text(), before)
+        return msg
+
+    def start(self, criteria=None) -> None:
+        self.d.init(acceptance_criteria=criteria or self.CRITERIA)
+        self.post({"type": "plan", "summary": "s", "units": [{"name": "u", "purpose": "p"}],
+                   "lenses": LENSES, "checkpoints": ["one"]})
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.change()
+
+    def change(self) -> None:
+        write_lines(self.d.repo, "src/a.py", 5, f"a{self.minute}")
+        commit(self.d.repo, "a")
+
+    @staticmethod
+    def cp(tests, final=True, checks=None):
+        turn = {"type": "checkpoint", "title": "a", "final": final, "tests": tests}
+        if checks:
+            turn["criteria_checks"] = [{"id": i, "passed": ok, "evidence": "seen"}
+                                       for i, ok in checks.items()]
+        return turn
+
+    def to_close(self, findings=()) -> None:
+        self.post({"type": "pr", "url": "https://github.com/example-owner/relay/pull/1"})
+        self.post({"type": "review_result", "verdict": "approve", "reviewers": ["General reviewer"],
+                   "findings": list(findings)})
+        self.post({"type": "narrative", "summary": "Done."})
+
+    def accept(self) -> None:
+        self.post({"type": "acceptance", "criteria": [
+            {"id": c["id"], "status": "met", "evidence": "read"} for c in self.CRITERIA]})
+
+    CLOSE = {"type": "close", "outcome": "ready_to_merge"}
+
+    # Critiques
+
+    def test_a_blocking_critique_needs_a_place_and_evidence(self):
+        self.start()
+        self.post(self.cp(self.PASS, final=False))
+        review = lambda **kw: {"type": "review", "summary": "s",  # noqa: E731
+                               "items": [item("correctness", "blocking", "Breaks", **kw)]}
+        self.assertIn("needs 'where'", self.refuse(review(where=" ")))
+        self.assertIn("needs 'detail'", self.refuse(review(detail="")))
+        self.assertIn("cannot be only 'possible'", self.refuse(review(confidence="possible")))
+        self.post(review(confidence="likely"))
+
+    def test_possible_blockers_stay_open_to_costly_lenses_and_plans(self):
+        self.d.init()
+        self.post({"type": "plan", "summary": "s", "units": [{"name": "u", "purpose": "p"}],
+                   "lenses": LENSES, "checkpoints": ["one"]})
+        self.post({"type": "review", "summary": "s", "items": [
+            item("intent", "blocking", "Maybe the wrong shape", confidence="possible")]})
+        self.change()
+        self.post([{"type": "response", "decisions": acc("C01")}, self.cp(self.PASS, final=False)])
+        self.post({"type": "review", "summary": "s", "items": [
+            item(lens, "blocking", "Maybe", confidence="possible") for lens in cct.PROTECTED_LENSES]
+            + [{"lens": "testing", "severity": "should_fix", "title": "t", "confidence": "possible"}]})
+
+    # Checkpoints
+
+    def test_a_final_checkpoint_needs_passing_tests(self):
+        self.start()
+        self.assertIn("1 test(s) fail", self.refuse(self.cp({"passed": 5, "failed": 1})))
+        self.assertIn("no test passed", self.refuse(self.cp({"passed": 0, "failed": 0})))
+        self.assertIn("did not run (no time)", self.refuse(self.cp({"not_run": "no time"})))
+        # An ordinary checkpoint may still report all of these.
+        self.post(self.cp({"passed": 0, "failed": 3}, final=False))
+
+    def test_known_failures_are_told_apart_and_reach_the_critic_and_the_report(self):
+        known = [{"test": "test_dst", "evidence": "Fails at the base too."}]
+        self.start()
+        self.assertIn("1 test(s) fail", self.refuse(
+            self.cp({"passed": 5, "failed": 2, "known_failures": known})))
+        self.assertIn("only 0 failed", self.refuse(
+            self.cp({"passed": 5, "failed": 0, "known_failures": known})))
+        self.assertIn("twice", self.refuse(
+            self.cp({"passed": 5, "failed": 2, "known_failures": known * 2})))
+        self.assertIn("'evidence' is required", self.refuse(
+            self.cp({"passed": 5, "failed": 1, "known_failures": [{"test": "test_dst"}]})))
+        self.assertIn("needs a run", self.refuse(
+            self.cp({"not_run": "x", "known_failures": known}, final=False)))
+        self.post(self.cp({"passed": 5, "failed": 1, "known_failures": known}))
+        brief = self.d.call("turn", str(self.d.run), "--for", "critic", "--full")
+        self.assertIn("test_dst (Fails at the base too.)", brief)
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.to_close()
+        self.accept()
+        self.post(self.CLOSE)
+        self.d.call("stats", str(self.d.run))
+        stats = json.loads((self.d.run / "stats.json").read_text())
+        self.assertIn("5 passed, 1 failed (1 also without the change)", render.render(stats, "page"))
+
+    def test_known_failures_do_not_raise_the_tests_failing_signal(self):
+        known = {"passed": 5, "failed": 1, "known_failures": [{"test": "t", "evidence": "e"}]}
+        self.start()
+        self.post(self.cp(known, final=False))
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.change()
+        self.assertNotIn("tests_failing", self.post(self.cp(known, final=False)))
+
+    def test_the_lead_can_waive_a_run_but_not_a_failure(self):
+        self.start()
+        waive = {"type": "intervention", "reason": "other", "summary": "Documentation only."}
+        self.assertIn("must be true or false", self.refuse({**waive, "waive_tests": "yes"}))
+        self.post({**waive, "waive_tests": True})
+        self.assertIn("nothing to test",
+                      self.d.call("turn", str(self.d.run), "--for", "coder", "--full"))
+        self.assertIn("1 test(s) fail", self.refuse(self.cp({"passed": 0, "failed": 1})))
+        self.post({**waive, "waive_tests": False})
+        self.assertIn("did not run", self.refuse(self.cp({"not_run": "docs"})))
+        self.post({**waive, "waive_tests": True})
+        self.post(self.cp({"not_run": "docs"}))
+
+    def test_a_final_checkpoint_needs_its_criteria_checks(self):
+        self.start()
+        self.assertIn("deterministic check(s) A1 failed",
+                      self.refuse(self.cp(self.PASS, checks={"A1": False})))
+        self.post(self.cp(self.PASS, final=False, checks={"A1": False, "A3": True}))
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.change()
+        msg = self.refuse(self.cp(self.PASS))  # A1's failure stands until a later check passes
+        self.assertIn("deterministic check(s) A1 failed", msg)
+        self.assertIn("A3 passed before and now fail",
+                      self.refuse(self.cp(self.PASS, checks={"A1": True, "A3": False})))
+        self.post(self.cp(self.PASS, checks={"A1": True}))
+
+    def test_a_fix_checkpoint_must_be_ready_to_ship(self):
+        self.start()
+        self.post(self.cp(self.PASS))
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.to_close([{"severity": "blocking", "title": "Crash on None"}])
+        self.post({"type": "fix_request", "findings": ["F1"]})
+        self.change()
+        self.assertIn("a fix-round checkpoint must be ready",
+                      self.refuse(self.cp({"passed": 5, "failed": 1}, final=False)))
+        self.post(self.cp(self.PASS, final=False))
+
+    # Close
+
+    def test_close_refuses_a_failed_check_until_a_run_clears_it(self):
+        self.start()
+        self.post(self.cp(self.PASS, checks={"A1": True, "A3": True}))
+        self.post({"type": "review", "summary": "s", "items": [], "criteria_checks": [
+            {"id": "A1", "passed": False, "evidence": "fails here"},
+            {"id": "A3", "passed": False, "evidence": "sent twice"}]})
+        self.to_close()
+        msg = self.refuse(self.CLOSE)
+        self.assertIn("deterministic check(s) A1 failed", msg)
+        self.assertIn("A3 passed before and now fail", msg)
+        self.accept()  # settles the criterion that is read, never the one that is run
+        msg = self.refuse(self.CLOSE)
+        self.assertIn("deterministic check(s) A1 failed", msg)
+        self.assertNotIn("A3", msg)
+        self.d.call("verify", str(self.d.run))
+        self.post(self.CLOSE)
+
+    def test_an_acceptance_from_before_a_failure_does_not_settle_it(self):
+        self.start()
+        self.post(self.cp(self.PASS, checks={"A3": True}))
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.to_close([{"severity": "blocking", "title": "Crash on None"}])
+        self.accept()
+        self.post({"type": "fix_request", "findings": ["F1"]})
+        self.change()
+        self.post(self.cp(self.PASS, final=False))
+        self.post({"type": "review", "summary": "s", "items": [], "criteria_checks": [
+            {"id": "A3", "passed": False, "evidence": "sent twice"}]})
+        self.post({"type": "pr", "update": True})
+        self.post({"type": "finding_update", "updates": [
+            {"finding": "F1", "status": "fixed", "evidence": "read"}]})
+        self.assertIn("A3 passed before and now fail", self.refuse(self.CLOSE))
+        self.accept()
+        self.post(self.CLOSE)
+
+    def test_a_ledger_from_before_these_checks_cannot_close_with_failing_tests(self):
+        self.start()
+        self.post(self.cp(self.PASS))
+        path = self.d.run / "ledger.jsonl"
+        path.write_text(path.read_text().replace('"failed": 0', '"failed": 2'))
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.to_close()
+        self.accept()
+        self.assertIn("2 test(s) fail", self.refuse(self.CLOSE))
+        self.post({"type": "close", "outcome": "needs_attention"})
+
+    # Verify
+
+    def verify(self, *flags: str):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cct.main(["verify", str(self.d.run), *flags])
+        return code, out.getvalue() + err.getvalue()
+
+    def last_event(self) -> dict:
+        return json.loads((self.d.run / "ledger.jsonl").read_text().splitlines()[-1])
+
+    def test_verify_runs_the_checks_once_and_records_them(self):
+        log = Path(self.tmp.name) / "log"
+        count = f"echo ran >> {log}"
+        self.start([{"id": "A1", "text": "a", "check": count},
+                    {"id": "A2", "text": "b", "check": count},
+                    {"id": "A3", "text": "c", "check": "echo broken; exit 3"},
+                    {"id": "A4", "text": "d"}])
+        self.assertIn("record a checkpoint first", self.verify()[1])
+        self.post(self.cp(self.PASS))
+        code, out = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("broken", out)
+        self.assertEqual(log.read_text(), "ran\n")
+        event = self.last_event()
+        self.assertEqual({c["id"]: c["passed"] for c in event["data"]["criteria_checks"]},
+                         {"A1": True, "A2": True, "A3": False})
+        self.assertEqual(event["data"]["runs"][1]["exit_code"], 3)
+        self.assertEqual(self.verify("--only", "A2")[0], 0)
+        self.assertIn("not a criterion with a 'check'", self.verify("--only", "A4")[1])
+
+    def test_verify_stops_a_check_that_hangs_with_its_children(self):
+        pid_file = Path(self.tmp.name) / "pid"
+        self.start([{"id": "A1", "text": "a", "check": f"sleep 60 & echo $! > {pid_file}; wait"}])
+        self.post(self.cp(self.PASS))
+        code, out = self.verify("--timeout", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("timed out after 1 s", out)
+        self.assertTrue(self.last_event()["data"]["runs"][0]["timed_out"])
+        stat_file = Path(f"/proc/{pid_file.read_text().strip()}/stat")
+        if Path("/proc/self/stat").exists():
+            for _ in range(50):  # killed at once, reaped by init a little later
+                if not stat_file.exists() or stat_file.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("the check's child is still running")
+
+    def test_verify_refuses_code_no_checkpoint_holds(self):
+        self.start()
+        self.post(self.cp(self.PASS))
+        write_lines(self.d.repo, "src/a.py", 1, "dirty")
+        code, out = self.verify()
+        self.assertEqual(code, 2)
+        self.assertIn("commit every change first", out)
+        commit(self.d.repo, "later")
+        self.assertIn("HEAD is not the last checkpoint", self.verify()[1])
+        self.assertEqual(self.last_event()["type"], "checkpoint")
+
+    def test_verify_records_nothing_when_a_check_moves_head(self):
+        move = "git -c user.name=exampleuser -c user.email=exampleuser@example.com commit -q --allow-empty -m x"
+        self.start([{"id": "A1", "text": "a", "check": move}])
+        self.post(self.cp(self.PASS))
+        code, out = self.verify()
+        self.assertEqual(code, 2)
+        self.assertIn("moved on", out)
+        self.assertEqual(self.last_event()["type"], "checkpoint")
+
+    def test_verify_keeps_a_turn_recorded_while_it_ran(self):
+        self.start()
+        self.post(self.cp(self.PASS))
+        real = cct.run_check
+
+        def slow(command, cwd, timeout):
+            self.post({"type": "note", "text": "meanwhile"})
+            return real(command, cwd, timeout)
+
+        with mock.patch.object(cct, "run_check", slow):
+            self.assertEqual(self.verify()[0], 0)
+        seqs = [json.loads(line)["seq"]
+                for line in (self.d.run / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual(seqs, list(range(1, len(seqs) + 1)))
+
+    def test_a_verify_turn_cannot_be_posted_and_is_asked_for_before_acceptance(self):
+        self.start()
+        self.post(self.cp(self.PASS))
+        self.assertIn("only 'cct.py verify' records", self.refuse(
+            {"type": "verify", "head": "x", "criteria_checks": []}))
+        self.post({"type": "review", "summary": "s", "items": []})
+        self.to_close()
+        self.assertIn("run 'cct.py verify' first", self.d.call("state", str(self.d.run)))
+        self.verify()
+        self.assertNotIn("run 'cct.py verify' first", self.d.call("state", str(self.d.run)))
+        self.d.call("stats", str(self.d.run))
+        render.render(json.loads((self.d.run / "stats.json").read_text()), "page")
 
 
 if __name__ == "__main__":

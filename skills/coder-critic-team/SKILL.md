@@ -119,6 +119,12 @@ loaded this skill from, or in Universal Agents the path
    - the models and effort the workers will actually run with;
    - limits (checkpoints, stall minutes, fix rounds).
 
+   `[iff the person asks for competing plans]` Have two models plan it
+   independently before `init`, as
+   [references/alternatives.md](references/alternatives.md) describes. Do not
+   start that on your own judgment: step 2 draws the runs that get it. Never
+   have two coders build the same change.
+
 2. **Prepare the run.** Create the work branch and a worktree for the coder,
    and a new run folder outside the checkout. Then run
    `cct.py init RUN_DIR --brief brief.json`. This records the brief and copies
@@ -130,6 +136,11 @@ loaded this skill from, or in Universal Agents the path
    existing pull request the run starts at the pull request's head on the
    remote; bring the local branch up to date first, as `init` refuses a
    branch that is behind.
+
+   `[iff init refuses because the run was drawn for competing plans]` About 10%
+   of new pull requests are drawn, to measure whether a second plan helps.
+   Follow [references/alternatives.md](references/alternatives.md), then run
+   `init` again with the same names.
 
    When a project review already ran and this run fixes its findings, record
    it now as a `review_result` with `"stage": "before_run"`. The workers'
@@ -176,7 +187,7 @@ loaded this skill from, or in Universal Agents the path
    | `loop` (a critique raised again and again) | Rule on the root critique and say it is settled. |
    | `stall` | Monitor active worker threads. If a thread is stuck for 20 minutes without progress, stop it, re-brief smaller if needed, and relaunch with its role file and turn brief (`worker_replaced`). `[iff stalled during a test run]` Instruct the replacement coder in `actions` to bound test commands with a timeout and isolate any hanging test. |
    | `tests_failing` or `no_progress` | Ask the coder what blocks it. Unblock the environment, or rule on the design question behind it. |
-   | `criteria_regressed` or `layer1_failed` | A previously passing acceptance criterion regressed (`passed -> failed`) or a deterministic Layer-1 check failed. Prioritize fixing the regression before new work; prose cannot override a failing Layer-1 check. |
+   | `criteria_regressed` or `layer1_failed` | A previously passing acceptance criterion regressed (`passed -> failed`) or a deterministic Layer-1 check failed. Prioritize fixing the regression before new work; prose cannot override a failing Layer-1 check. When you doubt a reported result, run `cct.py verify`. |
    | `checkout_changed` (printed after a critic turn) | The tree was clean at the checkpoint, so the change is the critic's. Restore it and remind the critic that it reads only. |
    | `budget` | Raise the limit with a `limits` turn, narrow the scope within the brief, or stop and close as `needs_attention`. |
    | `[iff the base branch moves while a worker turn is in flight]` | Wait for the in-flight turn to post, then record an `intervention` (`actions` naming the base merge) so it enters the coder's next turn brief, and expect a reviewed merge checkpoint before `pr`. |
@@ -189,10 +200,14 @@ loaded this skill from, or in Universal Agents the path
    what they must do.
 
 6. **Take the pull request.** Check that the pull request exists and its
-   checks run. `cct.py` refuses a `pr` turn until the branch is exactly the
-   last checkpoint the critic reviewed. Changes after the final review need
-   another final checkpoint first. When the brief names an existing pull
-   request, the coder pushes to it and `cct.py` refuses any other URL.
+   checks run. Final and fix-round checkpoints must be ready to ship: tests
+   that passed and no failure except known ones. When the change has nothing to
+   test, record the waiver first
+   ([references/lead-turns.md](references/lead-turns.md)). `cct.py` refuses a
+   `pr` turn until the branch is exactly the last checkpoint the critic
+   reviewed. Changes after the final review need another final checkpoint
+   first. When the brief names an existing pull request, the coder pushes to
+   it and `cct.py` refuses any other URL.
    Check that the description says only what the pull request does, as
    [references/coder.md](references/coder.md) sets out. Put the run's
    history (critiques, rulings, review findings, follow-ups) in the run report
@@ -239,7 +254,11 @@ loaded this skill from, or in Universal Agents the path
    brief says `propose`.
 
 10. **Close.**
-    1. Record `acceptance` with evidence for every criterion.
+    1. `[iff the brief has criteria with a check command]` Run
+       `cct.py verify RUN_DIR` while no worker is active, so the results come
+       from a run and not from a report. Then record `acceptance` with evidence
+       for every criterion, and for each gain when the brief records competing
+       plans.
     2. Record a `narrative`: three to five plain sentences, plus next steps.
        Name the critiques a human should check.
     3. Record `close`.
@@ -300,6 +319,7 @@ loaded this skill from, or in Universal Agents the path
 | `cct.py` prints `Refused:` | Nothing was recorded. Send the message to whoever wrote the turn. Never edit `ledger.jsonl`; it is append-only. Correct a recorded mistake with an `intervention` or `note`. |
 | A worker crashed or ran out of context | Start a fresh one with its role file and `cct.py turn`. The ledger, the commits and the turn brief carry the state. |
 | The critic changed the checkout | Restore the change, remind it, record a `note`. |
+| `cct.py` refuses the final checkpoint because tests fail | The coder fixes them, or lists each one that also fails without the change in `known_failures`. When neither is possible, close as `blocked` or `needs_attention` and say which tests fail. Do not waive a failing test. |
 | No way to push or open a pull request | Stop before the pull request. Keep the reviewed branch and a `git format-patch` series in the run folder. Record `review_result` with `"ran": false`, a narrative, and `close` as `blocked`. Tell the person what is ready and what is missing. |
 | `project-review-process` is unavailable | Record `review_result` with `"ran": false` and the reason. Do not substitute a different review without saying so. |
 | A finding stays open on purpose | Record it `open` with a note. The report shows the note and does not count it as a gap. `ready_to_merge` still needs a follow-up, an accepted risk or a fix for it. |
@@ -318,6 +338,9 @@ loaded this skill from, or in Universal Agents the path
   copied into the run folder by `cct.py init`.
 - [references/lead-turns.md](references/lead-turns.md): the fields of the
   brief and the lead's turns. Read it when you record one.
+- [references/alternatives.md](references/alternatives.md): two independent
+  plans before the run, and the trial that measures them. Read it only when
+  `init` draws the run or the person asks for competing plans.
 - [references/runtimes.md](references/runtimes.md): starting workers, GitHub
   and report delivery in T3 Code, Claude Code, Codex and Universal Agents.
   Read your runtime's section before step 2.
@@ -328,7 +351,7 @@ loaded this skill from, or in Universal Agents the path
   Rejection Ledger, and the interactive 10-run fine-tuning workflow. Read it
   when fine-tuning the skill or when `fine_tune_due` is reported.
 - `scripts/cct.py`: the run ledger. Its commands are `init`, `post`, `state`,
-  `turn`, `show`, `stats` and `tidy`.
+  `turn`, `show`, `verify`, `stats`, `tidy` and `experiment`.
 - `scripts/render_report.py`: validates `stats.json` and renders it as
   script-free HTML, with `--mode page` or `--mode t3` and, when the default
   does not fit, `--detail full` or `--detail compact`.

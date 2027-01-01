@@ -48,6 +48,15 @@ request and a `fix_request` come after it.
   (`"deterministic"` / `"L1"` for runnable tests or commands, or `"semantic"` /
   `"L2"` for code/trace inspection) and `"check"` (the deterministic command)
   so `cct.py` tracks Layer-1 failures and paired regret across checkpoints.
+  `cct.py verify` runs each `check` with bash in the checkout and counts exit
+  code 0 as a pass, so write a command that fails when it tests nothing and does
+  not hide a failure behind a pipe. Give every deterministic criterion one:
+  without it only the workers' reports can clear a failure.
+- `[iff the repository already has a mutation, simulation, property, proof or
+  benchmark command that covers the change]` Add it as a deterministic
+  criterion with its `check`, bounded to the changed code where the tool allows.
+  Do not add such tools to a repository as part of this run unless the brief is
+  about that.
 - `[iff an acceptance criterion is decided by measurements, such as live model
   runs, token counts or timings]` Say in the criterion which real measurement
   decides it and how many repeat runs it needs. Cheap stand-ins, such as prompt
@@ -78,6 +87,8 @@ request and a `fix_request` come after it.
   headroom for final review, each expected base merge, and each fix round
   (at least 6 for multi-file changes) so routine iterations do not hit
   avoidable `budget` turns.
+- Leave out `competing_plans` unless `init` asks for it or the person wants
+  competing plans; [alternatives.md](alternatives.md) gives its fields.
 - The run folder must be new and outside the checkout.
 - Create the work branch before `cct.py init`. It records as the run's start
   where the branch leaves `base`, or the base's remote-tracking branch when
@@ -106,6 +117,13 @@ The workers' next turn briefs show the `summary`, each ruling and each line of
 one before work continues. You can rule on a critique waiting for a ruling or
 on a settled one; let a worker's pending turn on a critique finish first. A
 ruling decides the critique for good: the critic cannot raise it again.
+
+`[iff the change has nothing to test, such as documentation only]` Add
+`"waive_tests": true` and give the reason in `summary`. Final and fix-round
+checkpoints and `ready_to_merge` then do without a passing test run. The waiver
+holds for the rest of the run, so withdraw it with `"waive_tests": false` when
+code joins the change. It never covers a failing test, a failed deterministic
+check or a regressed criterion.
 
 Explain important discoveries and decisions directly to the user when they
 arise, including the issue, evidence, impact and viable choices where applicable.
@@ -246,6 +264,24 @@ Add `"matches_item": "C04"` to an update when a critique raised the same
 problem as the finding. This is how a finding from an earlier review, recorded
 before any critique existed, gets its link.
 
+## Verify (`cct.py verify RUN_DIR [--only A1 A2] [--timeout SECONDS]`)
+
+Not a turn file: the command runs the brief's `check` commands and records the
+results itself. Run it after the final review and again after a fix round,
+before `acceptance`, while no worker is changing the checkout.
+
+- It runs repository code with your permissions. Use it only where you would
+  run the project's tests yourself.
+- The checkout must be clean and at the last checkpoint. Each command gets 1800
+  seconds unless `--timeout` says otherwise; a command that several criteria
+  share runs once.
+- A result counts like a worker's criteria check and replaces the earlier one,
+  so a failure blocks `ready_to_merge` until a later check passes. Its output's
+  end is in the ledger: `cct.py show RUN_DIR --event <n>`.
+- It exits 1 when a check failed and 2 when it refused to run.
+- `[iff a check fails because of the environment, such as a missing package]`
+  Fix the environment and run it again. Do not clear it by argument.
+
 ## Acceptance
 
 ```json
@@ -257,6 +293,11 @@ before any critique existed, gets its link.
 
 Give every criterion a status (`met`, `partial`, `unmet`, `unverified`) and
 the evidence you checked: a test, a file and line, or a run.
+
+`[iff the brief records competing-plan gains]` Add one entry for each gain:
+`"plan_gains": [{"id": "G1", "held": true, "evidence": "worker.py:91"}]`. `held`
+is true only when the final code has the better answer. Read the code; do not
+ask the workers.
 
 ## Narrative
 
@@ -286,4 +327,9 @@ Close at any point; the note says why when the run stops early.
   - every blocking finding fixed or an accepted risk;
   - no other finding left `open`: a fix, a follow-up, an accepted risk or
     `wont_fix` for each;
-  - the acceptance checked, with no criterion unmet.
+  - the acceptance checked, with no criterion unmet;
+  - the last checkpoint's tests passed, apart from known failures, or were
+    waived because there is nothing to test;
+  - no deterministic check failing, and no criterion that passed before and
+    fails now. For a criterion that is read rather than run, an `acceptance` of
+    `met` recorded after the failure settles it.
