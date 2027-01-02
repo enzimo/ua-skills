@@ -52,9 +52,9 @@ json_extract_bw_ssh() {
 json_extract_bw_field() {
   local field_name="$1"
   if command -v jq > /dev/null; then
-    jq -r --arg name "$field_name" '(.fields // [])[] | select(.name == $name) | .value' | head -n 1
+    jq -j --arg name "$field_name" 'first((.fields // [])[] | select(.name == $name and .value != null) | .value) // empty'
   elif command -v python3 > /dev/null; then
-    python3 - "$field_name" <<'PY'
+    python3 -c '
 import json, sys
 target = sys.argv[1]
 data = json.load(sys.stdin)
@@ -62,7 +62,7 @@ for f in data.get("fields") or []:
     if f.get("name") == target and f.get("value") is not None:
         sys.stdout.write(str(f["value"]))
         break
-PY
+' "$field_name"
   else
     die "bw-field: requires jq or python3 to read the Bitwarden item JSON"
   fi
@@ -122,12 +122,14 @@ case "$ref" in
     [ "$file" != "$rest" ] || die "env: needs FILE:VAR"
     [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "env: VAR is not a variable name"
     case "$file" in "~/"*) file="$HOME/${file#\~/}" ;; esac
+    case "$file" in -*) file="./$file" ;; esac
+    [ ! -L "$file" ] || die "env: $file must be a regular file, not a symlink"
     [ -f "$file" ] || die "env: $file does not exist"
     [ -O "$file" ] || die "env: $file is not yours"
     if [ -n "$(find "$file" -prune \( -perm -040 -o -perm -020 -o -perm -004 -o -perm -002 \))" ]; then
       die "env: $file can be read by others; run chmod 600 on it"
     fi
-    grep -q "^$var=" "$file" || die "env: $file has no $var line"
+    grep -q -- "^$var=" "$file" || die "env: $file has no $var line"
     produce() {
       sed -n "s/^$var=//p" "$file" | head -n 1 \
         | sed -e "s/^\"\\(.*\\)\"\$/\\1/" -e "s/^'\\(.*\\)'\$/\\1/" | tr -d '\n'

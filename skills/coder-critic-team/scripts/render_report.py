@@ -23,6 +23,7 @@ import json
 import math
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -105,7 +106,7 @@ def _objs(obj: Any, key: str, path: str, required: bool = True) -> List[Dict[str
 
 def upgrade(s: Any) -> Any:
     """Read schema 1 (one `review` holding its findings) as schema 2."""
-    if not isinstance(s, dict) or s.get("schema") != 1:
+    if not isinstance(s, dict) or isinstance(s.get("schema"), bool) or s.get("schema") != 1:
         return s
     s = dict(s)
     review = s.pop("review", None)
@@ -128,7 +129,7 @@ def validate_stats(s: Any) -> None:
     upgrade step of their own.
     """
     s = upgrade(s)
-    if not isinstance(s, dict) or s.get("schema") != 2:
+    if not isinstance(s, dict) or isinstance(s.get("schema"), bool) or s.get("schema") != 2:
         raise StatsError("stats must be an object with schema 1 or 2")
     _get(s, "generated_at", "stats", str)
     run = _get(s, "run", "stats", dict)
@@ -145,7 +146,12 @@ def validate_stats(s: Any) -> None:
         raise StatsError("run.started_at is not an ISO 8601 time") from exc
     ctx = _get(run, "context", "run", dict, required=False) or {}
     for key in ("objective", "plan_step"):
-        if ctx.get(key) is not None and not isinstance(ctx[key], (str, int, float)):
+        val = ctx.get(key)
+        if val is not None and (
+            isinstance(val, bool)
+            or not isinstance(val, (str, int, float))
+            or (isinstance(val, float) and not math.isfinite(val))
+        ):
             raise StatsError(f"run.context.{key} has the wrong type")
     repo = _get(run, "repo", "run", dict)
     for key in ("name", "base", "branch", "base_sha"):
@@ -242,6 +248,8 @@ def validate_stats(s: Any) -> None:
         _get(iv, "seq", f"interventions[{n}]", int)
         _get(iv, "reason", f"interventions[{n}]", str)
         _get(iv, "summary", f"interventions[{n}]", str)
+        _get(iv, "at_min", f"interventions[{n}]", "num", required=False)
+        _get(iv, "round", f"interventions[{n}]", str, required=False)
         _strs(iv, "actions", f"interventions[{n}]", required=False)
     tl = _get(s, "timeline", "stats", dict)
     _get(tl, "total_min", "timeline", "num")
@@ -320,7 +328,10 @@ def e(value: Any) -> str:
 
 def url(value: Optional[str]) -> Optional[str]:
     """Only plain web links become anchors."""
-    if value and (value.startswith("https://") or value.startswith("http://")):
+    if not value or any(ch.isspace() or ord(ch) < 32 for ch in value):
+        return None
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
         return value
     return None
 
@@ -332,15 +343,19 @@ def link(value: Optional[str], text: str) -> str:
 
 def dur(minutes: float) -> str:
     minutes = int(round(minutes))
-    if minutes < 60:
-        return f"{minutes} min"
-    h, m = divmod(minutes, 60)
-    return f"{h}h {m:02d}m" if m else f"{h}h"
+    sign = "-" if minutes < 0 else ""
+    mag = abs(minutes)
+    if mag < 60:
+        return f"{sign}{mag} min"
+    h, m = divmod(mag, 60)
+    return f"{sign}{h}h {m:02d}m" if m else f"{sign}{h}h"
 
 
 def clock(minutes: float) -> str:
     minutes = int(round(minutes))
-    return f"{minutes // 60}:{minutes % 60:02d}"
+    sign = "-" if minutes < 0 else ""
+    h, m = divmod(abs(minutes), 60)
+    return f"{sign}{h}:{m:02d}"
 
 
 def pct(value: float, total: float) -> str:
@@ -993,9 +1008,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                              "long texts shortened (default for t3)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
-    stats = json.loads(Path(args.stats).read_text(encoding="utf-8"))
     try:
+        stats = json.loads(Path(args.stats).read_text(encoding="utf-8"))
         html_text = render(stats, args.mode, detail=args.detail)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Refused: cannot read {args.stats}: {exc}", file=sys.stderr)
+        return 2
     except StatsError as exc:
         print(f"Refused: {exc}; regenerate it with cct.py stats", file=sys.stderr)
         return 2

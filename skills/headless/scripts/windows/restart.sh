@@ -9,8 +9,18 @@
 # shellcheck source=skills/headless/scripts/windows/lib.sh
 . "$(dirname "$0")/lib.sh"
 load_config "${1-}"
+shift
 TIMEOUT=900
-[ "${2-}" != --timeout ] || TIMEOUT="${3:?--timeout needs seconds}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --timeout)
+      [ $# -ge 2 ] || die "--timeout needs seconds"
+      TIMEOUT="$2"
+      shift 2 ;;
+    *) die "unknown option $1" ;;
+  esac
+done
+[[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a positive integer number of seconds"
 need_key
 
 # boot: when Windows started, in seconds since 1970.

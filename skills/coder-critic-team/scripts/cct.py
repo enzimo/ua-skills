@@ -845,16 +845,26 @@ def check_turn(run: Run, turn: Dict[str, Any], actor: str
         data["notes"] = text_of(turn, "notes", where)
         data["final"] = rnd.startswith("final")
         tests = need(turn, "tests", where, dict)
+        clean_tests: Dict[str, Any] = {}
         if "not_run" in tests:
-            need(tests, "not_run", f"{where} tests")
+            if "passed" in tests or "failed" in tests:
+                raise CctError(f"{where} tests: do not mix 'not_run' with 'passed' or 'failed'")
+            clean_tests["not_run"] = need(tests, "not_run", f"{where} tests")
         else:
             for key in ("passed", "failed"):
-                if need(tests, key, f"{where} tests", int) < 0:
+                val = need(tests, key, f"{where} tests", int)
+                if val < 0:
                     raise CctError(f"{where} tests: '{key}' must be non-negative")
+                clean_tests[key] = val
         check_known_failures(tests, f"{where} tests")
+        if tests.get("known_failures"):
+            clean_tests["known_failures"] = [
+                {"test": e["test"].strip(), "evidence": e["evidence"]}
+                for e in tests["known_failures"]
+            ]
         if "command" in tests and tests["command"] is not None:
-            text_of(tests, "command", f"{where} tests")
-        data["tests"] = tests
+            clean_tests["command"] = text_of(tests, "command", f"{where} tests")
+        data["tests"] = clean_tests
         data["deviations"] = list_of(turn, "deviations", where, str, required=False)
         addresses = list_of(turn, "addresses", where, str, required=False)
         for fid in addresses:
@@ -1231,6 +1241,8 @@ def rel_existing(run: Run, path: str, where: str) -> str:
     target = (run.dir / path).resolve()
     if not target.exists():
         raise CctError(f"{where}: {path} does not exist in the run folder")
+    if not target.is_file():
+        raise CctError(f"{where}: {path} must be a regular file inside the run folder")
     try:
         return str(target.relative_to(run.dir))
     except ValueError as exc:
@@ -1307,6 +1319,10 @@ def cmd_init(args: argparse.Namespace) -> None:
     repo = need(brief, "repo", where, dict)
     for key in ("path", "base", "branch"):
         need(repo, key, "brief.repo")
+    for key in ("base", "branch"):
+        val = repo[key]
+        if val.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in val):
+            raise CctError(f"brief.repo.{key}: '{val}' must not start with '-' or contain whitespace")
     repo["path"] = str(Path(repo["path"]).resolve())
     top = Path(git(repo["path"], "rev-parse", "--show-toplevel")).resolve()
     if run_dir == top or top in run_dir.parents:
@@ -2387,7 +2403,7 @@ def worktree_entries(path: str) -> List[Dict[str, str]]:
 def remove_worktree(target: Dict[str, str]) -> None:
     """Remove the worktree, then the local branch, never with force."""
     try:
-        git(target["main"], "worktree", "remove", target["top"])
+        git(target["main"], "worktree", "remove", "--", target["top"])
     except CctError as exc:
         still = any(Path(e["worktree"]).resolve() == Path(target["top"]).resolve()
                     for e in worktree_entries(target["main"]))
@@ -2398,7 +2414,7 @@ def remove_worktree(target: Dict[str, str]) -> None:
                        f"with 'git -C {target['main']} branch -d {target['branch']}', then run "
                        "tidy again without --worktree; the run's files were not touched") from exc
     try:
-        git(target["main"], "branch", "-d", target["branch"])
+        git(target["main"], "branch", "-d", "--", target["branch"])
     except CctError as exc:
         raise CctError(f"--worktree: removed the worktree {target['top']}, but {exc}; the run's "
                        "files were not touched: run tidy again without --worktree") from exc
@@ -2422,8 +2438,12 @@ def compute_stats(run: Run) -> Dict[str, Any]:
     rel = lambda ts: minutes_between(t0, ts)  # noqa: E731
     warnings: List[str] = []
     repo = brief["repo"]
-    head = (run.pr or {}).get("head_sha") or git(repo["path"], "rev-parse", "--verify", "--quiet",
-                                                 repo["branch"], check=False)
+    head = (run.pr or {}).get("head_sha") or git(
+        repo["path"], "rev-parse", "--verify", "--quiet",
+        f"refs/heads/{repo['branch']}^{{commit}}", check=False
+    )
+    if not head and not repo["branch"].startswith("-"):
+        head = git(repo["path"], "rev-parse", "--verify", "--quiet", repo["branch"], check=False)
     files: List[Dict[str, Any]] = []
     commits = 0
     if head:

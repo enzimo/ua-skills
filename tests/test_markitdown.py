@@ -138,6 +138,62 @@ class MarkItDownSkillTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(output.read_text(encoding="utf-8"), "# Example\n")
 
+    def test_main_rejects_unsupported_url_schemes_and_invalid_docintel_endpoint(self):
+        for bad_url in (
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:6379/_INFO",
+            "ftp://example.com/file.pdf",
+            "https://",
+            "https://example.com/a b",
+        ):
+            with self.subTest(source=bad_url):
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(CONVERT.shutil, "which", return_value="/usr/bin/markitdown"),
+                    mock.patch.object(CONVERT.subprocess, "run") as run_mock,
+                    redirect_stderr(stderr),
+                ):
+                    code = CONVERT.main([bad_url])
+                self.assertEqual(code, 2)
+                self.assertIn("Unsupported URL", stderr.getvalue())
+                run_mock.assert_not_called()
+
+        for bad_ep in ("--help", "file:///etc/passwd", "https://"):
+            with self.subTest(endpoint=bad_ep):
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(CONVERT.shutil, "which", return_value="/usr/bin/markitdown"),
+                    mock.patch.object(CONVERT.subprocess, "run") as run_mock,
+                    redirect_stderr(stderr),
+                ):
+                    code = CONVERT.main(["https://example.com/doc", f"--docintel-endpoint={bad_ep}"])
+                self.assertEqual(code, 2)
+                self.assertIn("docintel-endpoint", stderr.getvalue())
+                run_mock.assert_not_called()
+
+    def test_build_command_guards_leading_dash_paths_and_main_rejects_output_dir(self):
+        args = CONVERT.parse_args(["-o=-out.md", "--", "-report.pdf"])
+        with mock.patch.object(CONVERT.shutil, "which", return_value="/usr/bin/markitdown"):
+            command = CONVERT.build_command(args)
+        self.assertEqual(command, ["/usr/bin/markitdown", "./-report.pdf", "-o", "./-out.md"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            source = tmp_path / "doc.html"
+            source.write_text("<h1>Hi</h1>", encoding="utf-8")
+            out_dir = tmp_path / "existing-dir"
+            out_dir.mkdir()
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(CONVERT.shutil, "which", return_value="/usr/bin/markitdown"),
+                mock.patch.object(CONVERT.subprocess, "run") as run_mock,
+                redirect_stderr(stderr),
+            ):
+                code = CONVERT.main([str(source), "-o", str(out_dir)])
+            self.assertEqual(code, 2)
+            self.assertIn("directory", stderr.getvalue().lower())
+            run_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

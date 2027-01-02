@@ -131,6 +131,14 @@ _materialize_ssh_key() {
   fi
 }
 
+_pubkey_blob() {
+  local line blob
+  line="$(head -n 1 "$1" | tr -d '\r')"
+  blob="$(printf '%s\n' "$line" | awk '{ print $2 }')"
+  [ -n "$blob" ] || die "$1 does not contain a valid OpenSSH public key line"
+  printf '%s\n' "$blob"
+}
+
 # load_config DIR: read DIR/headless.conf (or legacy DIR/headless.env) into
 # ADDRESS, LOGIN, SSH_* and *_REF variables, and set SSH_OPTS.
 load_config() {
@@ -155,6 +163,8 @@ load_config() {
   [[ "$ADDRESS" =~ ^[A-Za-z0-9.:_-]+$ ]] || die "ADDRESS in $(basename "$env") is not a plain address"
   [[ "$LOGIN" =~ $LOGIN_PATTERN ]] || die "LOGIN in $(basename "$env") must be $LOGIN_RULE"
   [ -n "$PASSWORD_REF" ] || die "PASSWORD_REF in $(basename "$env") is empty"
+  [ -z "$TAILSCALE_LOGIN_SERVER" ] || [[ "$TAILSCALE_LOGIN_SERVER" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] \
+    || die "TAILSCALE_LOGIN_SERVER in $(basename "$env") is not an http(s) address"
 
   if [ -n "$SSH_AGENT_PUBKEY" ]; then
     SSH_AUTH_MODE="agent"
@@ -163,7 +173,9 @@ load_config() {
     if [ -z "${SSH_AUTH_SOCK-}" ]; then
       die "SSH_AGENT_PUBKEY requires a running secret-store SSH agent (SSH_AUTH_SOCK is unset)"
     fi
-    if ! ssh-add -L 2> /dev/null | grep -qF "$(cut -d' ' -f2 < "$SSH_PUBKEY_FILE")"; then
+    local key_blob
+    key_blob="$(_pubkey_blob "$SSH_PUBKEY_FILE")"
+    if ! ssh-add -L 2> /dev/null | grep -qF -- "$key_blob"; then
       die "the key in $SSH_PUBKEY_FILE is not loaded in SSH_AUTH_SOCK; unlock your credential store's SSH agent"
     fi
     SSH_KEY="$SSH_PUBKEY_FILE"
@@ -182,9 +194,12 @@ load_config() {
     case "$SSH_KEY" in "~/"*) SSH_KEY="$HOME/${SSH_KEY#\~/}" ;; esac
     SSH_PUBKEY_FILE="$SSH_KEY.pub"
     [ -f "$SSH_KEY" ] && [ -f "$SSH_PUBKEY_FILE" ] || die "SSH_KEY $SSH_KEY or its .pub is missing"
-    if ! ssh-keygen -y -P '' -f "$SSH_KEY" > /dev/null 2>&1 \
-      && ! ssh-add -L 2> /dev/null | grep -qF "$(cut -d' ' -f2 < "$SSH_PUBKEY_FILE")"; then
-      die "$SSH_KEY has a passphrase and is not loaded in ssh-agent; store the key in a credential store (--ssh-key-ref or --ssh-agent-pubkey) or run: ssh-add $SSH_KEY"
+    if ! ssh-keygen -y -P '' -f "$SSH_KEY" > /dev/null 2>&1; then
+      local key_blob
+      key_blob="$(_pubkey_blob "$SSH_PUBKEY_FILE")"
+      if ! ssh-add -L 2> /dev/null | grep -qF -- "$key_blob"; then
+        die "$SSH_KEY has a passphrase and is not loaded in ssh-agent; store the key in a credential store (--ssh-key-ref or --ssh-agent-pubkey) or run: ssh-add $SSH_KEY"
+      fi
     fi
   fi
 
@@ -306,8 +321,16 @@ _reject_env_inside_dir() {
     env:*)
       local f="${ref#env:}"; f="${f%:*}"
       case "$f" in "~/"*) f="$HOME/${f#\~/}" ;; esac
-      case "$(cd "$(dirname "$f")" 2> /dev/null && pwd)/" in
-        "$dir"/*) die "keep any env file outside the config folder, so it is never copied or committed" ;;
+      local dir_phys probe suffix="" resolved
+      dir_phys="$(cd -P "$dir" 2> /dev/null && pwd -P)" || dir_phys="$dir"
+      probe="$(dirname "$f")"
+      while [ ! -d "$probe" ] && [ "$probe" != "/" ] && [ "$probe" != "." ]; do
+        suffix="/$(basename "$probe")$suffix"
+        probe="$(dirname "$probe")"
+      done
+      resolved="$(cd -P "$probe" 2> /dev/null && pwd -P)$suffix"
+      case "$resolved/" in
+        "$dir_phys"/*) die "keep any env file outside the config folder, so it is never copied or committed" ;;
       esac ;;
   esac
 }
@@ -316,9 +339,9 @@ _extract_pubkey_line() {
   local src="$1" expanded="$1"
   case "$expanded" in "~/"*) expanded="$HOME/${expanded#\~/}" ;; esac
   if [ -f "$expanded" ]; then
-    cut -d' ' -f1-3 < "$expanded" | head -n 1
+    head -n 1 "$expanded" | tr -d '\r' | cut -d' ' -f1-3
   else
-    printf '%s\n' "$src" | head -n 1
+    printf '%s\n' "$src" | head -n 1 | tr -d '\r'
   fi
 }
 
@@ -360,6 +383,11 @@ new_config() {
   [[ "$LOGIN" =~ $LOGIN_PATTERN ]] || die "--login must be $LOGIN_RULE"
   [ "$LOGIN" != root ] || die "--login must be an admin account other than root"
   [ -n "$PASSWORD_REF" ] || die "--password-ref names the store entry holding the password"
+  for v in "$PASSWORD_REF" "$SSH_KEY_REF" "$SSH_PASSPHRASE_REF" "$TAILSCALE_KEY_REF" "$SSH_KEY"; do
+    case "$v" in
+      *$'\n'* | *$'\r'*) die "configuration values must be single-line" ;;
+    esac
+  done
   [ -z "$HOST_NAME" ] || [[ "$HOST_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || die "--host-name must be letters, digits and dashes"
   [ -z "$TAILSCALE_LOGIN_SERVER" ] || [[ "$TAILSCALE_LOGIN_SERVER" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] || die "--tailscale-login-server must be an http(s) address"
 
@@ -376,11 +404,12 @@ new_config() {
     local key_path="$SSH_KEY"
     case "$key_path" in "~/"*) key_path="$HOME/${key_path#\~/}" ;; esac
     [ -f "$key_path.pub" ] || die "$key_path.pub does not exist; store an SSH key in your credential store (--ssh-key-ref + --ssh-pubkey, or --ssh-agent-pubkey) or generate a key first"
-    PUBKEY="$(cut -d' ' -f1-3 < "$key_path.pub" | head -n 1)"
+    PUBKEY="$(head -n 1 "$key_path.pub" | tr -d '\r' | cut -d' ' -f1-3)"
     conf_ssh_key="$SSH_KEY"
     say "note: prefer storing the SSH private key in a credential store (--ssh-key-ref or --ssh-agent-pubkey) rather than keeping an on-disk key file"
   fi
-  [[ "$PUBKEY" =~ ^[a-z0-9@.-]+\ [A-Za-z0-9+/=]+(\ [^\"\\]*)?$ ]] || die "public key is not a plain OpenSSH public key line"
+  { [[ "$PUBKEY" =~ ^[a-z0-9@.-]+\ [A-Za-z0-9+/=]+(\ [[:print:]]*)?$ ]] && [[ "$PUBKEY" != *\"* ]] && [[ "$PUBKEY" != *\\* ]]; } \
+    || die "public key is not a plain OpenSSH public key line"
 
   mkdir -p "$DIR"
   DIR="$(cd "$DIR" && pwd)"
@@ -471,6 +500,7 @@ tailscale_join() {
   read_password
   local host server KEY
   host="$(ts_host)"
+  [[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || die "invalid Tailscale hostname '$host'"
   copy_remote
   server="${TAILSCALE_LOGIN_SERVER:--}"
   if [ -n "$TAILSCALE_KEY_REF" ]; then
