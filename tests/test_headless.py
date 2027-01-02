@@ -467,6 +467,396 @@ printf '%s\\n' "${{_HEADLESS_TEMP_DIRS[@]}}"
             for path in dirs:
                 self.assertFalse(path.exists(), f"Temp directory was not cleaned up: {path}")
 
+    def test_linux_settings_env_rejects_newline_injection_in_ssh_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "box-linux"
+            cfg_dir.mkdir()
+            (cfg_dir / "settings.json").write_text(
+                json.dumps(
+                    {
+                        "user": "exampleuser",
+                        "hostName": "example-host",
+                        "sshKeys": [
+                            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMypJnmwSE7hhkQADVWGRLHsEeA6BU2Sj/TxykcHxHcP test\nKEY_ONLY=false"
+                        ],
+                        "keyOnlySsh": True,
+                        "autoLogin": True,
+                        "tailscale": {"enable": False},
+                        "extras": {"neverSleep": True, "autoUpdates": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            probe = f"""
+set -euo pipefail
+. "{SCRIPTS_DIR / 'linux' / 'lib.sh'}"
+CONFIG="{cfg_dir}"
+settings_env
+"""
+            run = subprocess.run(["bash", "-c", probe], capture_output=True, text=True, check=False)
+            self.assertNotEqual(run.returncode, 0, f"Newline injection unexpectedly succeeded:\n{run.stdout}")
+
+    def test_load_config_validates_tailscale_login_server_and_non_empty_agent_pubkey(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_dir = tmp_path / "box"
+            cfg_dir.mkdir()
+            (cfg_dir / "authorized_key.pub").write_text(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMypJnmwSE7hhkQADVWGRLHsEeA6BU2Sj/TxykcHxHcP test@example.com\n",
+                encoding="utf-8",
+            )
+            (cfg_dir / "headless.conf").write_text(
+                "\n".join(
+                    [
+                        "ADDRESS=192.0.2.20",
+                        "LOGIN=exampleuser",
+                        "PASSWORD_REF=cmd:printf dummy",
+                        "SSH_KEY_REF=cmd:printf dummy",
+                        "SSH_PUBKEY=authorized_key.pub",
+                        "TAILSCALE_LOGIN_SERVER=https://ts.example.com;id",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            probe = f"""
+set -euo pipefail
+. "{SCRIPTS_DIR / 'mac' / 'lib.sh'}"
+load_config "{cfg_dir}"
+"""
+            run = subprocess.run(["bash", "-c", probe], capture_output=True, text=True, check=False)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("TAILSCALE_LOGIN_SERVER", run.stderr)
+
+            # Empty authorized_key.pub must NOT match ssh-add -L via empty grep pattern
+            empty_cfg = tmp_path / "box-agent"
+            empty_cfg.mkdir()
+            (empty_cfg / "authorized_key.pub").write_text("\n", encoding="utf-8")
+            (empty_cfg / "headless.conf").write_text(
+                "\n".join(
+                    [
+                        "ADDRESS=192.0.2.20",
+                        "LOGIN=exampleuser",
+                        "PASSWORD_REF=cmd:printf dummy",
+                        "SSH_AGENT_PUBKEY=authorized_key.pub",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            stub_bin = tmp_path / "bin"
+            stub_bin.mkdir()
+            ssh_add = stub_bin / "ssh-add"
+            ssh_add.write_text("#!/bin/sh\necho 'ssh-ed25519 AAAAOTHER other@example.com'\n", encoding="utf-8")
+            ssh_add.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            env["SSH_AUTH_SOCK"] = "/tmp/fake-agent.sock"
+            probe_agent = f"""
+set -euo pipefail
+. "{SCRIPTS_DIR / 'mac' / 'lib.sh'}"
+load_config "{empty_cfg}"
+"""
+            run = subprocess.run(["bash", "-c", probe_agent], capture_output=True, text=True, env=env, check=False)
+            self.assertNotEqual(run.returncode, 0)
+
+    def test_new_config_rejects_nested_nonexistent_env_ref_crlf_and_conf_injection(self):
+        pubkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMypJnmwSE7hhkQADVWGRLHsEeA6BU2Sj/TxykcHxHcP test@example.com"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_dir = tmp_path / "box"
+            # Non-existent subdir inside config dir must still be rejected for env: refs
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "linux" / "new-config.sh"),
+                    str(cfg_dir),
+                    "--address",
+                    "192.0.2.20",
+                    "--login",
+                    "exampleuser",
+                    "--password-ref",
+                    f"env:{cfg_dir / 'sub' / 'secret.env'}:PW",
+                    "--ssh-agent-pubkey",
+                    pubkey,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("outside the config folder", proc.stderr)
+
+            # Newline in PASSWORD_REF must not inject extra headless.conf lines
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "linux" / "new-config.sh"),
+                    str(tmp_path / "box-nl"),
+                    "--address",
+                    "192.0.2.20",
+                    "--login",
+                    "exampleuser",
+                    "--password-ref",
+                    "op:op://Private/Box/pw\nADDRESS=198.51.100.99",
+                    "--ssh-agent-pubkey",
+                    pubkey,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+
+            # CRLF .pub file must produce valid JSON settings.json
+            crlf_pub = tmp_path / "id_ed25519.pub"
+            crlf_pub.write_bytes((pubkey + "\r\n").encode("utf-8"))
+            cfg_crlf = tmp_path / "box-crlf"
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "linux" / "new-config.sh"),
+                    str(cfg_crlf),
+                    "--address",
+                    "192.0.2.20",
+                    "--login",
+                    "exampleuser",
+                    "--password-ref",
+                    "op:op://Private/Box/pw",
+                    "--ssh-agent-pubkey",
+                    str(crlf_pub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            parsed = json.loads((cfg_crlf / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(parsed["sshKeys"], [pubkey])
+
+    def test_secret_run_env_rejects_symlinks_and_handles_dash_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            secret = tmp_path / "real.env"
+            secret.write_text("PW=s3cr3t\n", encoding="utf-8")
+            os.chmod(secret, 0o600)
+            link = tmp_path / "link.env"
+            link.symlink_to(secret)
+
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "secret-run.sh"),
+                    f"env:{link}:PW",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "cat <&3",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("symlink", proc.stderr)
+
+            dash_file = tmp_path / "-secret.env"
+            dash_file.write_text("PW=dashval\n", encoding="utf-8")
+            os.chmod(dash_file, 0o600)
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "secret-run.sh"),
+                    "env:-secret.env:PW",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "cat <&3",
+                ],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "dashval")
+
+            # bw-field must read piped JSON from stdin via python3 without clobbering stdin
+            stub_bin = tmp_path / "bin"
+            stub_bin.mkdir()
+            (stub_bin / "bw").write_text(
+                '#!/bin/sh\nprintf "%s" \'{"fields":[{"name":"api_token","value":"line1\\nline2"}]}\'\n',
+                encoding="utf-8",
+            )
+            (stub_bin / "bw").chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "secret-run.sh"),
+                    "bw-field:my-item:api_token",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "cat <&3",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "line1\nline2")
+
+    def test_link_fleet_sanitizes_hostname_quotes_and_rejects_newline_in_pair_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            raw_key = tmp_path / "source_key"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(raw_key), "-q"],
+                check=True,
+            )
+            cfg_dir = tmp_path / "box-linux"
+            subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "linux" / "new-config.sh"),
+                    str(cfg_dir),
+                    "--address",
+                    "192.0.2.20",
+                    "--login",
+                    "exampleuser",
+                    "--password-ref",
+                    "cmd:printf dummy",
+                    "--ssh-key-ref",
+                    f"cmd:cat '{raw_key}'",
+                    "--ssh-pubkey",
+                    str(raw_key.with_suffix(".pub")),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            (cfg_dir / "known_hosts").write_text(
+                "192.0.2.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMypJnmwSE7hhkQADVWGRLHsEeA6BU2Sj/TxykcHxHcP\n",
+                encoding="utf-8",
+            )
+
+            stub_bin = tmp_path / "bin"
+            stub_bin.mkdir()
+            ssh_log = tmp_path / "ssh.log"
+            t3_stdin = tmp_path / "t3.stdin"
+
+            (stub_bin / "hostname").write_text("#!/bin/sh\necho \"Alice's-Mac;id\"\n", encoding="utf-8")
+            (stub_bin / "hostname").chmod(0o755)
+            (stub_bin / "t3").write_text(
+                f"#!/bin/sh\ncat > '{t3_stdin}'\n",
+                encoding="utf-8",
+            )
+            (stub_bin / "t3").chmod(0o755)
+            (stub_bin / "ssh").write_text(
+                f"""#!/bin/bash
+cmd="${{@: -1}}"
+printf '%s\\n' "$cmd" >> "{ssh_log}"
+case "$cmd" in
+  *"t3 pair"*)
+    echo "https://box.example.ts.net/#token=validtoken123"
+    ;;
+esac
+exit 0
+""",
+                encoding="utf-8",
+            )
+            (stub_bin / "ssh").chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{stub_bin}:{env['PATH']}"
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "t3" / "link-fleet.sh"),
+                    str(cfg_dir),
+                    "--platform",
+                    "linux",
+                    "--direction",
+                    "remote-to-local",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            logged = ssh_log.read_text(encoding="utf-8")
+            self.assertNotIn(";id", logged)
+            self.assertNotIn("Alice's", logged)
+            self.assertEqual(
+                t3_stdin.read_text(encoding="utf-8").strip(),
+                "https://box.example.ts.net validtoken123",
+            )
+
+            # URL-encoded newline in pairing token must be rejected
+            (stub_bin / "ssh").write_text(
+                """#!/bin/bash
+cmd="${@: -1}"
+case "$cmd" in
+  *"t3 pair"*)
+    echo "https://box.example.ts.net/#token=abc%0Aevil"
+    ;;
+esac
+exit 0
+""",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    str(SCRIPTS_DIR / "t3" / "link-fleet.sh"),
+                    str(cfg_dir),
+                    "--platform",
+                    "linux",
+                    "--direction",
+                    "remote-to-local",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+
+    def test_restart_scripts_validate_timeout_and_reject_unknown_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            raw_key = tmp_path / "source_key"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(raw_key), "-q"],
+                check=True,
+            )
+            for platform in ("mac", "linux", "windows"):
+                cfg_dir = tmp_path / f"box-{platform}"
+                subprocess.run(
+                    [
+                        str(SCRIPTS_DIR / platform / "new-config.sh"),
+                        str(cfg_dir),
+                        "--address",
+                        "192.0.2.20",
+                        "--login",
+                        "exampleuser",
+                        "--password-ref",
+                        "cmd:printf dummy",
+                        "--ssh-key-ref",
+                        f"cmd:cat '{raw_key}'",
+                        "--ssh-pubkey",
+                        str(raw_key.with_suffix(".pub")),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                for bad_args in (["--timeout", "abc"], ["--timeout", "0"], ["--bogus"]):
+                    with self.subTest(platform=platform, args=bad_args):
+                        proc = subprocess.run(
+                            [str(SCRIPTS_DIR / platform / "restart.sh"), str(cfg_dir), *bad_args],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertNotIn("key sign-in", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

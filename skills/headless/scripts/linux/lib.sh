@@ -5,6 +5,7 @@
 # what differs on Linux.
 # shellcheck source=skills/headless/scripts/mac/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../mac/lib.sh"
+LOGIN_PATTERN='^[a-z_][a-z0-9_-]*$'
 REMOTE_SRC="$SCRIPTS/linux/remote"
 # NixOS puts nix on the system profile; the flags work without any setting.
 NIXOS_NIX="/run/current-system/sw/bin/nix --extra-experimental-features 'nix-command flakes'"
@@ -21,14 +22,16 @@ settings_env() {
   local json="$CONFIG/settings.json" raw
   [ -f "$json" ] || die "$CONFIG has no settings.json; run new-config.sh first"
   if command -v jq > /dev/null; then
-    raw="$(jq -r '"USER_NAME=\(.user // "")",
-      "HOST_NAME=\(.hostName // "")",
+    raw="$(jq -r '
+      def line_safe: if type == "string" and test("[\r\n]") then error("newline in settings.json value") else . end;
+      "USER_NAME=\((.user // "") | line_safe)",
+      "HOST_NAME=\((.hostName // "") | line_safe)",
       "KEY_ONLY=\(if .keyOnlySsh == false then false else true end)",
       "AUTO_LOGIN=\(if .autoLogin == false then false else true end)",
       "TAILSCALE=\(.tailscale.enable == true)",
       "NEVER_SLEEP=\(if .extras.neverSleep == false then false else true end)",
       "AUTO_UPDATES=\(if .extras.autoUpdates == false then false else true end)",
-      ((.sshKeys // [])[] | "AUTHORIZED_KEY=\(.)")' "$json")" || die "settings.json is not valid JSON"
+      ((.sshKeys // [])[] | line_safe | "AUTHORIZED_KEY=\(.)")' "$json")" || die "settings.json is not valid JSON"
   elif command -v plutil > /dev/null; then
     p() { plutil -extract "$1" raw -o - "$json" 2> /dev/null; }
     pb() { local v; v="$(p "$1")"; [ -n "$v" ] || v="$2"; [ "$v" = true ] || [ "$v" = 1 ] && echo true || echo false; }
@@ -46,34 +49,46 @@ AUTHORIZED_KEY=$k"; i=$((i + 1)); done
     raw="$(python3 - "$json" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
+def safe_str(v):
+    if not isinstance(v, str) or "\n" in v or "\r" in v:
+        sys.exit(1)
+    return v
 b = lambda v: "true" if v else "false"
 e = s.get("extras", {})
-print("USER_NAME=" + str(s.get("user", "")))
-print("HOST_NAME=" + (s.get("hostName") or ""))
+print("USER_NAME=" + safe_str(s.get("user", "")))
+print("HOST_NAME=" + safe_str(s.get("hostName") or ""))
 print("KEY_ONLY=" + b(s.get("keyOnlySsh", True)))
 print("AUTO_LOGIN=" + b(s.get("autoLogin", True)))
 print("TAILSCALE=" + b(s.get("tailscale", {}).get("enable", False)))
 print("NEVER_SLEEP=" + b(e.get("neverSleep", True)))
 print("AUTO_UPDATES=" + b(e.get("autoUpdates", True)))
 for k in s.get("sshKeys", []):
-    print("AUTHORIZED_KEY=" + k)
+    print("AUTHORIZED_KEY=" + safe_str(k))
 PY
 )" || die "settings.json is not valid JSON"
   else
     die "reading settings.json needs python3, jq or plutil on this computer"
   fi
   # Only plain values reach the machine, where root reads them.
-  printf '%s\n' "$raw" | while IFS= read -r line; do
+  local seen_keys="" key
+  while IFS= read -r line; do
+    key="${line%%=*}"
     case "$line" in
       USER_NAME=*) [[ "${line#*=}" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "settings.json: user is not a plain account name" ;;
       HOST_NAME=*) [[ "${line#*=}" =~ ^([A-Za-z0-9][A-Za-z0-9-]{0,62})?$ ]] || die "settings.json: hostName must be letters, digits and dashes" ;;
       AUTHORIZED_KEY=*) [[ "${line#*=}" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)\ [A-Za-z0-9+/=]+(\ [[:print:]]*)?$ ]] \
         || die "settings.json: an sshKeys entry is not a plain public key line" ;;
-      *=true | *=false) ;;
-      *) die "settings.json: unexpected value in '${line%%=*}'" ;;
+      KEY_ONLY=true | KEY_ONLY=false | AUTO_LOGIN=true | AUTO_LOGIN=false | TAILSCALE=true | TAILSCALE=false | NEVER_SLEEP=true | NEVER_SLEEP=false | AUTO_UPDATES=true | AUTO_UPDATES=false) ;;
+      *) die "settings.json: unexpected value in '$key'" ;;
     esac
+    if [ "$key" != AUTHORIZED_KEY ]; then
+      case " $seen_keys " in
+        *" $key "*) die "settings.json: duplicate setting '$key'" ;;
+      esac
+      seen_keys="$seen_keys $key"
+    fi
     printf '%s\n' "$line"
-  done
+  done < <(printf '%s\n' "$raw")
 }
 
 # put_settings: the checked settings into ~/.headless/remote/settings.env on

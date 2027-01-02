@@ -79,7 +79,7 @@ need_key
 # without echoing raw output on error.
 parse_pair_line() {
   local fallback_url="$1"
-  python3 - "$fallback_url" <<'PY'
+  python3 -c '
 import re, sys
 from urllib.parse import urlparse, parse_qs
 
@@ -90,7 +90,7 @@ url = ""
 code = ""
 
 # 1. Look for a pairing URL carrying #token=... or ?token=...
-for match in re.finditer(r"https?://[^\s'\"<>]+", text):
+for match in re.finditer(r"https?://[^\s\x27\"<>]+", text):
     candidate = match.group(0).rstrip(".,);")
     parsed = urlparse(candidate)
     frag = parse_qs(parsed.fragment)
@@ -115,18 +115,27 @@ if not url:
 
 if not url or not code:
     sys.exit(1)
+if any(ch.isspace() or ord(ch) < 32 for ch in url + code):
+    sys.exit(1)
 
 sys.stdout.write(f"{url} {code}\n")
-PY
+' "$fallback_url"
 }
 
-pair_flags="--ttl $TTL"
+pair_args=(--ttl "$TTL")
 if [ "$TRANSPORT" = tailscale ]; then
-  pair_flags="$pair_flags --tailscale"
+  pair_args+=(--tailscale)
 fi
+pair_flags="${pair_args[*]}"
 
-LOCAL_LABEL="$(hostname -s 2> /dev/null || hostname || echo local-t3)"
-REMOTE_LABEL="$(basename "$CONFIG")"
+sanitize_label() {
+  local cleaned
+  cleaned="$(printf '%s' "$1" | tr -cs 'A-Za-z0-9._-' '-' | sed -e 's/^-*//' -e 's/-*$//')"
+  printf '%s\n' "${cleaned:-$2}"
+}
+
+LOCAL_LABEL="$(sanitize_label "$(hostname -s 2> /dev/null || hostname || echo local-t3)" local-t3)"
+REMOTE_LABEL="$(sanitize_label "$(basename "$CONFIG")" remote-t3)"
 
 run_remote_pair() {
   if [ "$PLATFORM" = windows ]; then
@@ -155,7 +164,7 @@ fi
 
 if [ "$DIRECTION" = both ] || [ "$DIRECTION" = local-to-remote ]; then
   say "linking local T3 environment ($LOCAL_LABEL) into remote T3 Code ($REMOTE_LABEL, access=$ACCESS)"
-  pair_line="$(t3 pair $pair_flags --label "$REMOTE_LABEL" 2> /dev/null | parse_pair_line "$LOCAL_URL")" \
+  pair_line="$(t3 pair "${pair_args[@]}" --label "$REMOTE_LABEL" 2> /dev/null | parse_pair_line "$LOCAL_URL")" \
     || die "could not extract pairing link from local 't3 pair'; verify local T3 Code server is running and reachable over $TRANSPORT"
   printf '%s\n' "$pair_line" | run_remote_link_from_stdin
   unset pair_line

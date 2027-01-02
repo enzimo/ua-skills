@@ -7,7 +7,29 @@ import argparse
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
+
+
+SUPPORTED_URL_SCHEMES = {"http", "https"}
+
+
+def _looks_like_url(value: str) -> bool:
+    if "://" in value:
+        return True
+    lower = value.lower()
+    return lower.startswith(("file:", "javascript:", "data:", "gopher:", "ftp:"))
+
+
+def _is_valid_http_url(value: str) -> bool:
+    if not value or any(ch.isspace() or ord(ch) < 32 for ch in value):
+        return False
+    parsed = urllib.parse.urlparse(value)
+    return parsed.scheme.lower() in SUPPORTED_URL_SCHEMES and bool(parsed.netloc)
+
+
+def _safe_cli_path(value: str) -> str:
+    return f"./{value}" if value.startswith("-") else value
 
 
 def build_command(args: argparse.Namespace) -> list[str]:
@@ -29,10 +51,11 @@ def build_command(args: argparse.Namespace) -> list[str]:
     if args.docintel_endpoint:
         command.extend(["-d", "-e", args.docintel_endpoint])
 
-    command.append(args.source)
+    source_arg = args.source if _looks_like_url(args.source) else _safe_cli_path(args.source)
+    command.append(source_arg)
 
     if args.output:
-        command.extend(["-o", str(args.output)])
+        command.extend(["-o", _safe_cli_path(str(args.output))])
 
     return command
 
@@ -63,15 +86,34 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
 
-    source_path = Path(args.source)
-    is_url = "://" in args.source
-    if not is_url:
+    if args.docintel_endpoint and not _is_valid_http_url(args.docintel_endpoint):
+        print(
+            f"Invalid --docintel-endpoint (expected http:// or https:// URL): "
+            f"{args.docintel_endpoint}",
+            file=sys.stderr,
+        )
+        return 2
+
+    is_url = _looks_like_url(args.source)
+    if is_url:
+        if not _is_valid_http_url(args.source):
+            print(
+                f"Unsupported URL (expected http:// or https:// with host): {args.source}",
+                file=sys.stderr,
+            )
+            return 2
+    else:
+        source_path = Path(args.source)
         if not source_path.exists():
             print(f"Input does not exist: {source_path}", file=sys.stderr)
             return 2
         if source_path.is_dir():
             print(f"Input is a directory, expected a file: {source_path}", file=sys.stderr)
             return 2
+
+    if args.output and args.output.is_dir():
+        print(f"Output path is a directory, expected a file: {args.output}", file=sys.stderr)
+        return 2
 
     try:
         command = build_command(args)

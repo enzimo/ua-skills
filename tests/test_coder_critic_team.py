@@ -2248,5 +2248,91 @@ class ReadinessTest(unittest.TestCase):
         render.render(json.loads((self.d.run / "stats.json").read_text()), "page")
 
 
+class AuditRegressionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Driver(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_init_rejects_flag_like_git_refs(self):
+        for field, bad in (("base", "--all"), ("branch", "-D")):
+            with self.subTest(field=field, bad=bad):
+                repo = {"name": "example-owner/relay", "path": str(self.d.repo),
+                        "base": "main", "branch": "feat/webhook-retry"}
+                repo[field] = bad
+                brief = self.d.brief_file(repo=repo)
+                err = self.d.refused("init", str(self.d.run), "--brief", str(brief), "--at", T0)
+                self.assertIn("must not start with '-'", err)
+
+    def test_checkpoint_rejects_mixed_not_run_and_counts_and_plan_rejects_directory_file(self):
+        self.d.init()
+        # Directory path for plan_file must be refused
+        err = self.d.refused("post", str(self.d.run), "--actor", "coder", "--file",
+                             str(self._write_turn({
+                                 "type": "plan", "summary": "s",
+                                 "units": [{"name": "u", "purpose": "p"}],
+                                 "lenses": LENSES, "checkpoints": ["c1"],
+                                 "plan_file": "turns"})),
+                             "--at", at(5))
+        self.assertIn("file", err.lower())
+
+        self.d.post(5, {"type": "plan", "summary": "s",
+                        "units": [{"name": "u", "purpose": "p"}],
+                        "lenses": LENSES, "checkpoints": ["c1"]})
+        self.d.post(10, {"type": "review", "summary": "ok", "items": []})
+        write_lines(self.d.repo, "src/relay/metrics.py", 2, "chg")
+        commit(self.d.repo, "change")
+
+        # Combining not_run with failed/passed must be refused instead of crashing new_failures()
+        err = self.d.refused("post", str(self.d.run), "--actor", "coder", "--file",
+                             str(self._write_turn({
+                                 "type": "checkpoint", "title": "cp",
+                                 "tests": {"not_run": "docs only", "failed": "bad"}})),
+                             "--at", at(15))
+        self.assertIn("not_run", err)
+
+    def _write_turn(self, payload: dict) -> Path:
+        path = self.d.run / "turns" / "audit-input.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_render_report_validation_negative_times_urls_and_cli_errors(self):
+        d = run_sample(Path(self.tmp.name) / "sample")
+        d.call("stats", str(d.run))
+        stats = json.loads((d.run / "stats.json").read_text(encoding="utf-8"))
+
+        # Boolean schema must not be accepted via True == 1
+        bad_schema = dict(stats, schema=True)
+        with self.assertRaises(render.StatsError):
+            render.validate_stats(bad_schema)
+
+        # Malformed intervention at_min must raise StatsError rather than TypeError in render()
+        bad_iv = json.loads(json.dumps(stats))
+        bad_iv["interventions"] = [{"seq": 99, "reason": "other", "summary": "x", "at_min": "bad"}]
+        with self.assertRaises(render.StatsError):
+            render.render(bad_iv, "page")
+
+        # Negative clock() / dur() values must not produce "-1:55"
+        self.assertEqual(render.clock(-5), "-0:05")
+        self.assertEqual(render.dur(-90), "-1h 30m")
+
+        # Malformed or whitespace-bearing URLs must not become anchors
+        self.assertIsNone(render.url("https://"))
+        self.assertIsNone(render.url("https://example.com/a\nb"))
+        self.assertEqual(render.url("https://example.com/pr/1"), "https://example.com/pr/1")
+
+        # CLI must refuse missing or invalid JSON files cleanly with exit code 2
+        bad_json = Path(self.tmp.name) / "broken.json"
+        bad_json.write_text("{not json", encoding="utf-8")
+        out_html = Path(self.tmp.name) / "out.html"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = render.main([str(bad_json), "--out", str(out_html)])
+        self.assertEqual(code, 2)
+        self.assertIn("Refused:", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
